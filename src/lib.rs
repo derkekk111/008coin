@@ -11,6 +11,7 @@ pub mod ledger;
 pub mod mempool;
 pub mod miner;
 pub mod node;
+pub mod sync;
 pub mod tx;
 pub mod wallet;
 

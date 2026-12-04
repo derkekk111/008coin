@@ -1,4 +1,4 @@
-//! Commands: new, address, balance, send, sign, mine, pending, chain.
+//! Commands: new, address, balance, send, sign, mine, pending, chain, sync.
 
 use std::env;
 use std::path::PathBuf;
@@ -94,6 +94,12 @@ fn run() -> Result<(), String> {
                 );
             }
         }
+        "sync" => {
+            let peer = arg(&args, 1, "peer url")?;
+            let added = coin::sync::sync(&mut app, peer)?;
+            println!("added: {added}");
+            println!("height: {}", app.ledger.next_height() as i64 - 1);
+        }
         "chain" => print_chain(&app),
         _ => {
             print_help();
@@ -145,6 +151,7 @@ coin sign <from> <to> <amount> <nonce>
 coin pending                    list payments waiting to be mined
 coin mine <name>                seal a block, reward pays this wallet
 coin chain                      print the ledger
+coin sync <peer>                download new blocks from http://host:port
 
 --datadir <path> may come before the command. Default directory is ./data.
 <to> may be a wallet name or a public key."
