@@ -1,1 +1,4 @@
 /target
+.DS_Store
+# password hashes for this node; never commit them
+data/accounts.json

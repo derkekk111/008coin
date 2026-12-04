@@ -3,12 +3,13 @@
 //! Every block is checked with the same rules as a block mined here, so a peer
 //! cannot slip in a fake one.
 //!
-//! If the two chains disagree, the longer one wins. Every block needs the same
-//! proof of work, so longer means more work. Payments from our blocks that lost
-//! go back into the mempool so they can be mined again.
+//! If the two chains disagree, the one with more total proof of work wins.
+//! Payments from our blocks that lost go back into the mempool so they can be
+//! mined again.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -28,15 +29,16 @@ pub fn sync(node: &mut Node, peer: &str) -> Result<Synced, String> {
     let Some(peer_height) = tip["height"].as_u64() else {
         return Ok(nothing);
     };
-    let peer_len = peer_height as usize + 1;
-    let our_len = node.ledger.blocks().len();
-    if peer_len <= our_len {
+    let peer_work = tip["work"].as_u64().ok_or("peer did not say how much work it has")?;
+    if peer_work <= node.ledger.work() {
         // On a tie we keep our chain: whoever we heard from first wins.
         return Ok(nothing);
     }
+    let peer_len = peer_height as usize + 1;
+    let our_len = node.ledger.blocks().len();
 
     // Walk back until our block at `fork - 1` is the same as the peer's.
-    let mut fork = our_len;
+    let mut fork = our_len.min(peer_len);
     while fork > 0 && peer_hash(peer, fork - 1)? != block_hash(&node.ledger.blocks()[fork - 1]) {
         fork -= 1;
     }
@@ -60,7 +62,7 @@ pub fn sync(node: &mut Node, peer: &str) -> Result<Synced, String> {
     chain.extend(theirs);
     node.ledger
         .replace(chain)
-        .map_err(|err| format!("peer's longer chain is invalid: {err}"))?;
+        .map_err(|err| format!("peer's chain was refused: {err}"))?;
     node.mempool.reconcile(node.ledger.state())?;
 
     // Rewards in the dropped blocks are gone; ordinary payments get another chance.
@@ -82,13 +84,29 @@ fn peer_hash(peer: &str, height: usize) -> Result<String, String> {
     reply["hash"].as_str().map(String::from).ok_or_else(|| format!("peer sent no hash for block {height}"))
 }
 
-/// A tiny HTTP GET. `peer` looks like `http://127.0.0.1:8080`.
 fn get(peer: &str, path: &str) -> Result<Value, String> {
+    request(peer, "GET", path, "")
+}
+
+/// Send JSON to a peer, e.g. a payment to `/api/tx`.
+pub fn post(peer: &str, path: &str, body: &str) -> Result<Value, String> {
+    request(peer, "POST", path, body)
+}
+
+/// A tiny HTTP request. `peer` looks like `http://127.0.0.1:8080`.
+fn request(peer: &str, method: &str, path: &str, body: &str) -> Result<Value, String> {
     let host = peer.strip_prefix("http://").ok_or("peer must start with http://")?;
     let host = host.trim_end_matches('/');
     let mut stream = TcpStream::connect(host).map_err(|err| format!("cannot reach {peer}: {err}"))?;
-    write!(stream, "GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
-        .map_err(|err| err.to_string())?;
+    // Two nodes that sync from each other at the same moment would otherwise wait forever.
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .map_err(|err| err.to_string())?;
     let mut reply = String::new();
     stream.read_to_string(&mut reply).map_err(|err| err.to_string())?;
     let (head, body) = reply.split_once("\r\n\r\n").ok_or("peer sent a broken reply")?;

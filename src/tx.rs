@@ -1,10 +1,9 @@
-//! A payment moves coins from one public key to another.
-//! The reward transaction mints new coins and is not signed.
+//! A payment moves coins from one public key to another, and may pay a fee
+//! to whoever mines it. The reward transaction mints new coins and is not signed.
 
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::{self, sha256_hex};
-use crate::REWARD;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -12,28 +11,41 @@ pub struct Tx {
     pub from: String,
     pub to: String,
     pub amount: u64,
+    /// Left out of the JSON when 0, so payments from before fees existed are unchanged.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub fee: u64,
     pub nonce: u64,
     pub signature: String,
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 impl Tx {
-    pub fn reward(to: &str, height: u64) -> Self {
+    /// `amount` is the block's new coins plus every fee in it.
+    pub fn reward(to: &str, amount: u64, height: u64) -> Self {
         Self {
             from: "coinbase".into(),
             to: to.into(),
-            amount: REWARD,
+            amount,
+            fee: 0,
             nonce: height,
             signature: String::new(),
         }
     }
 
     /// Bytes the sender signs. The signature itself is not included.
+    /// A fee of 0 adds nothing, so old signatures still check out.
     pub fn signing_bytes(&self) -> Vec<u8> {
-        format!(
+        let mut text = format!(
             "from={}\nto={}\namount={}\nnonce={}",
             self.from, self.to, self.amount, self.nonce
-        )
-        .into_bytes()
+        );
+        if self.fee > 0 {
+            text.push_str(&format!("\nfee={}", self.fee));
+        }
+        text.into_bytes()
     }
 
     /// Bytes committed in the block, including the signature.
@@ -67,11 +79,12 @@ pub struct State {
     pub nonces: std::collections::BTreeMap<String, u64>,
 }
 
-pub fn apply_reward(state: &mut State, tx: &Tx, height: u64) -> Result<(), String> {
-    if tx.from != "coinbase" || !tx.signature.is_empty() {
+/// `fees` is the total fee of every payment in the block; the miner keeps them.
+pub fn apply_reward(state: &mut State, tx: &Tx, height: u64, fees: u64) -> Result<(), String> {
+    if tx.from != "coinbase" || !tx.signature.is_empty() || tx.fee != 0 {
         return Err("malformed reward".into());
     }
-    if tx.amount != REWARD {
+    if Some(tx.amount) != crate::reward_at(height).checked_add(fees) {
         return Err("bad reward".into());
     }
     if tx.nonce != height {
@@ -80,7 +93,7 @@ pub fn apply_reward(state: &mut State, tx: &Tx, height: u64) -> Result<(), Strin
     if !crypto::is_pubkey(&tx.to) {
         return Err("invalid public key".into());
     }
-    credit(state, &tx.to, REWARD)
+    credit(state, &tx.to, tx.amount)
 }
 
 pub fn apply_payment(state: &mut State, tx: &Tx) -> Result<(), String> {
@@ -100,17 +113,13 @@ pub fn apply_payment(state: &mut State, tx: &Tx) -> Result<(), String> {
     if tx.nonce != expected {
         return Err(format!("bad nonce: expected {expected}"));
     }
+    let total = tx.amount.checked_add(tx.fee).ok_or("amount overflow")?;
     let balance = state.balances.get(&tx.from).copied().unwrap_or(0);
-    if balance < tx.amount {
-        return Err(format!(
-            "insufficient funds: have {balance} need {}",
-            tx.amount
-        ));
+    if balance < total {
+        return Err(format!("insufficient funds: have {balance} need {total}"));
     }
-    if tx.from != tx.to {
-        debit(state, &tx.from, tx.amount)?;
-        credit(state, &tx.to, tx.amount)?;
-    }
+    debit(state, &tx.from, total)?;
+    credit(state, &tx.to, tx.amount)?;
     state.nonces.insert(tx.from.clone(), expected + 1);
     Ok(())
 }

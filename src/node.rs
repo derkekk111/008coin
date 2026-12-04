@@ -33,17 +33,16 @@ impl Node {
         })
     }
 
-    /// Sign a payment from wallet `from` into the mempool. Returns the txid.
-    pub fn send(&mut self, from: &str, to: &str, amount: u64) -> Result<String, String> {
+    /// Sign a payment from wallet `from` into the mempool. Returns the signed payment.
+    pub fn send(&mut self, from: &str, to: &str, amount: u64, fee: u64) -> Result<Tx, String> {
         let from_wallet = self.wallets.get(from)?.clone();
         let to_public = self.wallets.resolve(to)?;
         let nonce = self
             .mempool
             .next_nonce(self.ledger.state(), &from_wallet.public)?;
-        let tx = from_wallet.sign_payment(&to_public, amount, nonce)?;
-        let id = tx.id();
-        self.mempool.add(tx, self.ledger.state())?;
-        Ok(id)
+        let tx = from_wallet.sign_payment_with_fee(&to_public, amount, fee, nonce)?;
+        self.mempool.add(tx.clone(), self.ledger.state())?;
+        Ok(tx)
     }
 
     /// Accept a payment that was signed somewhere else. Returns the txid.
@@ -83,7 +82,7 @@ pub fn mine_shared(node: &Mutex<Node>, name: &str) -> Result<(String, u64), Stri
             let public = node.wallets.get(name)?.public.clone();
             miner::template(&node.ledger, &node.mempool, &public)?
         };
-        let block = miner::mine_block(&template.prev, template.txs, template.time);
+        let block = miner::mine_block(&template.prev, template.txs, template.time, template.bits);
         let mut guard = lock(node);
         let node = &mut *guard;
         if node.ledger.tip().as_deref().unwrap_or(GENESIS_PREV) != template.prev {

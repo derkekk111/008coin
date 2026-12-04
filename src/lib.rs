@@ -4,7 +4,7 @@
 //! waiting to be mined, and a miner that seals a block with proof of work.
 //!
 //! An account is a public key. Replaying the ledger produces balances.
-//! Every block mints [`REWARD`] coins to the miner.
+//! Every block mints [`reward_at`] coins to the miner, plus the fees in it.
 
 pub mod crypto;
 pub mod ledger;
@@ -15,7 +15,30 @@ pub mod sync;
 pub mod tx;
 pub mod wallet;
 
+/// Coins minted by the first block. Halves every [`HALVING_EVERY`] blocks.
 pub const REWARD: u64 = 50;
+pub const HALVING_EVERY: u64 = 100;
+
+/// Zero bits a block hash needs at the start. Also the easiest it can ever get.
 pub const DIFFICULTY_BITS: u32 = 16;
+/// Every this many blocks, difficulty moves one bit toward [`TARGET_BLOCK_SECS`].
+pub const RETARGET_EVERY: usize = 10;
+pub const TARGET_BLOCK_SECS: u64 = 10;
+pub const MAX_BITS: u32 = 40;
+
+/// Payments per block, not counting the reward.
+pub const MAX_BLOCK_TXS: usize = 100;
+
 pub const MAX_FUTURE_SECS: u64 = 2 * 60 * 60;
 pub const GENESIS_PREV: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// New coins in the block at `height`: 50, then 25, 12, 6, 3, 1, then 0 forever.
+/// Added up, that caps the supply at 9,700 coins.
+pub fn reward_at(height: u64) -> u64 {
+    let halvings = height / HALVING_EVERY;
+    if halvings >= 64 {
+        0
+    } else {
+        REWARD >> halvings
+    }
+}

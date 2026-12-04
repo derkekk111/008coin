@@ -193,10 +193,62 @@ fn longer_fork_replaces_the_chain_and_bad_fork_changes_nothing() {
 #[test]
 fn reward_transaction_is_not_a_signed_payment() {
     let mut state = tx::State::default();
-    let reward = tx::Tx::reward(&coin::crypto::generate_keypair().1, 0);
-    tx::apply_reward(&mut state, &reward, 0).unwrap();
+    let reward = tx::Tx::reward(&coin::crypto::generate_keypair().1, REWARD, 0);
+    tx::apply_reward(&mut state, &reward, 0, 0).unwrap();
     assert_eq!(state.balances[&reward.to], REWARD);
     assert!(tx::apply_payment(&mut state, &reward).is_err());
+
+    let greedy = tx::Tx::reward(&reward.to, REWARD + 1, 1);
+    assert_eq!(tx::apply_reward(&mut state, &greedy, 1, 0).unwrap_err(), "bad reward");
+}
+
+#[test]
+fn fee_goes_to_the_miner() {
+    let mut node = Node::fresh();
+    let alice = node.wallets.create("alice").unwrap().public.clone();
+    let bob = node.wallets.create("bob").unwrap().public.clone();
+    let carol = node.wallets.create("carol").unwrap().public.clone();
+    miner::seal(&mut node.ledger, &mut node.mempool, &alice).unwrap();
+
+    let wallet = node.wallets.get("alice").unwrap().clone();
+    let tx = wallet.sign_payment_with_fee(&bob, 10, 3, 0).unwrap();
+    node.mempool.add(tx, node.ledger.state()).unwrap();
+    miner::seal(&mut node.ledger, &mut node.mempool, &carol).unwrap();
+
+    assert_eq!(node.ledger.balance(&alice), REWARD - 10 - 3);
+    assert_eq!(node.ledger.balance(&bob), 10);
+    assert_eq!(node.ledger.balance(&carol), REWARD + 3);
+
+    let mut cheat = wallet.sign_payment_with_fee(&bob, 1, 1, 1).unwrap();
+    cheat.fee = 30;
+    assert_eq!(node.mempool.add(cheat, node.ledger.state()).unwrap_err(), "bad signature");
+}
+
+#[test]
+fn reward_halves_and_supply_is_capped() {
+    assert_eq!(coin::reward_at(0), 50);
+    assert_eq!(coin::reward_at(99), 50);
+    assert_eq!(coin::reward_at(100), 25);
+    assert_eq!(coin::reward_at(200), 12);
+    assert_eq!(coin::reward_at(600), 0);
+    let total: u64 = (0..10_000).map(coin::reward_at).sum();
+    assert!(total < 10_000, "{total}");
+}
+
+#[test]
+fn fast_blocks_make_mining_harder() {
+    let mut node = Node::fresh();
+    let alice = node.wallets.create("alice").unwrap().public.clone();
+    for _ in 0..coin::RETARGET_EVERY {
+        assert_eq!(node.ledger.next_bits(), coin::DIFFICULTY_BITS);
+        miner::seal(&mut node.ledger, &mut node.mempool, &alice).unwrap();
+    }
+    assert_eq!(node.ledger.next_bits(), coin::DIFFICULTY_BITS + 1);
+    let before = node.ledger.work();
+    let (hash, _) = miner::seal(&mut node.ledger, &mut node.mempool, &alice).unwrap();
+    assert!(hash.starts_with("0000"), "{hash}");
+    assert!(u8::from_str_radix(&hash[4..5], 16).unwrap() < 8, "{hash}");
+    assert_eq!(node.ledger.work() - before, 1 << (coin::DIFFICULTY_BITS + 1));
 }
 
 #[test]

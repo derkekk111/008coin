@@ -24,6 +24,10 @@ pub struct Wallet {
 
 impl Wallet {
     pub fn sign_payment(&self, to: &str, amount: u64, nonce: u64) -> Result<Tx, String> {
+        self.sign_payment_with_fee(to, amount, 0, nonce)
+    }
+
+    pub fn sign_payment_with_fee(&self, to: &str, amount: u64, fee: u64, nonce: u64) -> Result<Tx, String> {
         if !crypto::is_pubkey(to) {
             return Err("invalid public key".into());
         }
@@ -38,6 +42,7 @@ impl Wallet {
             from: public,
             to: to.to_string(),
             amount,
+            fee,
             nonce,
             signature: String::new(),
         };

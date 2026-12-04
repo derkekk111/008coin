@@ -4,10 +4,13 @@
 //!        listens on 127.0.0.1:8080 and uses the CLI's ../data directory.
 //!        cargo run -- 127.0.0.1:8099 /tmp/coin-data   picks another address and data directory;
 //!        COIN_DATADIR=/tmp/coin-data cargo run also sets the data directory.
+//!        cargo run -- 127.0.0.1:8081 /tmp/b http://127.0.0.1:8080   also names the peers
+//!        to tell about new blocks and payments (comma separated; or COIN_PEERS=...).
 //! Try:   curl -x http://127.0.0.1:8080 http://example.com/
 //!        curl -x http://127.0.0.1:8080 https://example.com/     (tunnelled via CONNECT)
 //! Site:  open http://127.0.0.1:8080/ in a browser (logo, links to the coin pages)
-//!        /wallets  balances, send coins, mine a block, create a wallet
+//!        /signin   sign in, or create an account (a wallet with a password)
+//!        /wallets  balances; once signed in, send coins and mine a block
 //!        /pending  payments waiting to be mined
 //!        /chain    every block and its transactions
 //! Log:   open http://127.0.0.1:8080/log (auto-refreshes, shows recent requests)
@@ -25,7 +28,9 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use coin::node::Node;
 
+mod accounts;
 mod api;
+mod peers;
 mod site;
 
 const MAX_LOG: usize = 100;
@@ -62,9 +67,19 @@ fn main() {
             std::process::exit(1);
         }
     };
+    if let Err(e) = accounts::init(&datadir) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+    let peer_list = std::env::args()
+        .nth(3)
+        .or_else(|| std::env::var("COIN_PEERS").ok())
+        .unwrap_or_default();
+    peers::init(format!("http://{addr}"), &peer_list);
     let listener = TcpListener::bind(&addr).expect("bind");
     println!("proxy listening on http://{addr}  (site at http://{addr}/, log at http://{addr}/log)");
     println!("coin data directory: {}", datadir.display());
+    println!("peers: {:?}", peers::list());
 
     let log: Log = Arc::new(Mutex::new(VecDeque::new()));
     for stream in listener.incoming() {
@@ -91,8 +106,7 @@ fn handle(client: TcpStream, log: &Log, node: &Mutex<Node>) -> io::Result<()> {
         forward(client, reader, &req)?
     } else if req.target.starts_with('/') {
         match req.target.split('?').next().unwrap_or("/") {
-            "/" => respond(client, "200 OK", "text/html; charset=utf-8", HOME)?,
-            "/log" => serve_log(client, log)?,
+            "/log" => serve_log(client, log, &req)?,
             path if path.starts_with("/api/") => api::serve(client, reader, &req, node)?,
             _ => site::serve(client, reader, &req, node)?,
         }
@@ -224,38 +238,24 @@ fn tunnel(mut client: TcpStream, req: &Request) -> io::Result<(String, u64)> {
     Ok(("tunnel".to_string(), up + down))
 }
 
-const HOME: &str = r##"<!doctype html><html><head><meta charset=utf-8><title>008 coin</title></head>
-<body style="margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center">
-<svg width="320" height="320" viewBox="0 0 200 200" role="img" aria-label="CMU Rust 008 coin">
-  <circle cx="100" cy="100" r="95" fill="#c41230"/>
-  <circle cx="100" cy="100" r="82" fill="none" stroke="#f74c00" stroke-width="6"/>
-  <circle cx="100" cy="100" r="72" fill="none" stroke="#fff" stroke-width="1.5" stroke-dasharray="3 4"/>
-  <text x="100" y="72" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="17" font-weight="bold" fill="#fff">CMU RUST</text>
-  <text x="100" y="125" text-anchor="middle" font-family="Courier New,monospace" font-size="54" font-weight="bold" fill="#fff">008</text>
-  <text x="100" y="152" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="17" font-weight="bold" fill="#f74c00">COIN</text>
-</svg>
-<p><a href="/wallets">wallets</a> | <a href="/pending">pending</a> | <a href="/chain">chain</a> | <a href="/log">log</a></p>
-</body></html>
-"##;
-
-fn serve_log(client: TcpStream, log: &Log) -> io::Result<()> {
+fn serve_log(client: TcpStream, log: &Log, req: &Request) -> io::Result<()> {
     let mut rows = String::new();
     for e in log.lock().unwrap().iter() {
         let t = e.when % 86400;
         rows.push_str(&format!(
-            "<tr><td>{:02}:{:02}:{:02}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+            "<tr><td class=key>{:02}:{:02}:{:02}</td><td>{}</td><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
             t / 3600, t / 60 % 60, t % 60,
             esc(&e.client), esc(&e.method), esc(&e.target), esc(&e.status), e.bytes, e.millis
         ));
     }
-    let html = format!(
-        "<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=2>\
-         <title>proxy log</title></head><body>\
-         <h1>proxy log</h1><p><a href=\"/\">home</a>. Point a client at this address as its HTTP proxy, e.g. \
-         <code>curl -x http://HOST:PORT http://example.com/</code>. Page refreshes every 2s.</p>\
-         <table border=1 cellpadding=3><tr><th>time (UTC)</th><th>client</th><th>method</th>\
-         <th>target</th><th>status</th><th>bytes</th><th>ms</th></tr>\n{rows}</table></body></html>"
+    let body = format!(
+        "<div class=title><h1>Log</h1><p>Recent requests &middot; refreshes every 2 seconds</p></div><div class=wrap>\
+         <p class=muted>This server is also an HTTP proxy. Point a client at it, e.g. \
+         <code>curl -x http://HOST:PORT http://example.com/</code>, and the request shows up here.</p>\
+         <table><tr><th>Time (UTC)</th><th>Client</th><th>Method</th><th>Target</th><th>Status</th><th>Bytes</th><th>ms</th></tr>\n{rows}</table></div>"
     );
+    let user = site::signed_in(req);
+    let html = site::layout("Log", "/log", "<meta http-equiv=refresh content=2>", user.as_deref(), &body);
     respond(client, "200 OK", "text/html; charset=utf-8", &html)
 }
 
@@ -271,6 +271,6 @@ fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-fn now_secs() -> u64 {
+pub fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

@@ -55,8 +55,9 @@ fn run() -> Result<(), String> {
             let amount: u64 = arg(&args, 3, "amount")?
                 .parse()
                 .map_err(|_| "amount must be a positive integer")?;
-            let id = app.send(from, to, amount)?;
-            println!("txid: {id}");
+            let fee = optional_number(&args, 4, "fee")?;
+            let tx = app.send(from, to, amount, fee)?;
+            println!("txid: {}", tx.id());
             println!("status: mempool");
         }
         "sign" => {
@@ -68,8 +69,9 @@ fn run() -> Result<(), String> {
             let nonce: u64 = arg(&args, 4, "nonce")?
                 .parse()
                 .map_err(|_| "nonce must be a number")?;
+            let fee = optional_number(&args, 5, "fee")?;
             let to_public = app.wallets.resolve(to)?;
-            let tx = app.wallets.get(from)?.sign_payment(&to_public, amount, nonce)?;
+            let tx = app.wallets.get(from)?.sign_payment_with_fee(&to_public, amount, fee, nonce)?;
             println!("{}", serde_json::to_string(&tx).map_err(|err| err.to_string())?);
         }
         "mine" => {
@@ -77,7 +79,8 @@ fn run() -> Result<(), String> {
             let (hash, height) = app.mine(name)?;
             println!("mined: {hash}");
             println!("height: {height}");
-            println!("reward: {}", coin::REWARD);
+            println!("reward: {}", app.ledger.blocks()[height as usize].txs[0].amount);
+            println!("difficulty: {} bits", app.ledger.next_bits());
         }
         "pending" => {
             if app.mempool.is_empty() {
@@ -85,10 +88,11 @@ fn run() -> Result<(), String> {
             }
             for tx in app.mempool.iter() {
                 println!(
-                    "{} -> {} amount {} nonce {} txid {}",
+                    "{} -> {} amount {} fee {} nonce {} txid {}",
                     app.wallets.label(&tx.from),
                     app.wallets.label(&tx.to),
                     tx.amount,
+                    tx.fee,
                     tx.nonce,
                     tx.id()
                 );
@@ -134,6 +138,13 @@ fn print_chain(app: &Node) {
     }
 }
 
+fn optional_number(args: &[String], index: usize, name: &str) -> Result<u64, String> {
+    match args.get(index) {
+        None => Ok(0),
+        Some(text) => text.parse().map_err(|_| format!("{name} must be a number")),
+    }
+}
+
 fn arg<'a>(args: &'a [String], index: usize, name: &str) -> Result<&'a str, String> {
     args.get(index)
         .map(String::as_str)
@@ -146,8 +157,9 @@ fn print_help() {
 coin new <name>                 create a key
 coin address <name>             print the public key
 coin balance <name>             confirmed balance
-coin send <from> <to> <amount>  sign a payment into the mempool
-coin sign <from> <to> <amount> <nonce>
+coin send <from> <to> <amount> [fee]
+                                sign a payment into the mempool; the fee goes to the miner
+coin sign <from> <to> <amount> <nonce> [fee]
                                 print a signed payment as JSON for POST /api/tx
 coin pending                    list payments waiting to be mined
 coin mine <name>                seal a block, reward pays this wallet

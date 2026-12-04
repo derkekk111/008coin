@@ -2,12 +2,18 @@
 
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand::rngs::OsRng;
+use rand::RngCore;
 use sha2::{Digest, Sha256};
-
-use crate::DIFFICULTY_BITS;
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+/// 32 random bytes from the OS, as hex. Good for salts and session tokens.
+pub fn random_hex() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
 }
 
 pub fn generate_keypair() -> (String, String) {
@@ -52,13 +58,13 @@ pub fn verify(public_hex: &str, message: &[u8], signature_hex: &str) -> bool {
     public.verify(message, &signature).is_ok()
 }
 
-/// A header hash is valid when its top [`DIFFICULTY_BITS`] bits are zero.
-pub fn under_target(hash_hex: &str) -> bool {
+/// A header hash is valid when its top `bits` bits are zero.
+pub fn under_target(hash_hex: &str, bits: u32) -> bool {
     let Ok(bytes) = decode_len(hash_hex, 32) else {
         return false;
     };
-    let full = (DIFFICULTY_BITS / 8) as usize;
-    let rem = DIFFICULTY_BITS % 8;
+    let full = (bits / 8) as usize;
+    let rem = bits % 8;
     if bytes.iter().take(full).any(|byte| *byte != 0) {
         return false;
     }
