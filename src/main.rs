@@ -1,4 +1,4 @@
-//! Commands: new, address, balance, send, mine, pending, chain.
+//! Commands: new, address, balance, send, sign, mine, pending, chain.
 
 use std::env;
 use std::path::PathBuf;
@@ -58,6 +58,19 @@ fn run() -> Result<(), String> {
             let id = app.send(from, to, amount)?;
             println!("txid: {id}");
             println!("status: mempool");
+        }
+        "sign" => {
+            let from = arg(&args, 1, "from")?;
+            let to = arg(&args, 2, "to")?;
+            let amount: u64 = arg(&args, 3, "amount")?
+                .parse()
+                .map_err(|_| "amount must be a positive integer")?;
+            let nonce: u64 = arg(&args, 4, "nonce")?
+                .parse()
+                .map_err(|_| "nonce must be a number")?;
+            let to_public = app.wallets.resolve(to)?;
+            let tx = app.wallets.get(from)?.sign_payment(&to_public, amount, nonce)?;
+            println!("{}", serde_json::to_string(&tx).map_err(|err| err.to_string())?);
         }
         "mine" => {
             let name = arg(&args, 1, "name")?;
@@ -127,6 +140,8 @@ coin new <name>                 create a key
 coin address <name>             print the public key
 coin balance <name>             confirmed balance
 coin send <from> <to> <amount>  sign a payment into the mempool
+coin sign <from> <to> <amount> <nonce>
+                                print a signed payment as JSON for POST /api/tx
 coin pending                    list payments waiting to be mined
 coin mine <name>                seal a block, reward pays this wallet
 coin chain                      print the ledger

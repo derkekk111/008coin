@@ -25,6 +25,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use coin::node::Node;
 
+mod api;
 mod site;
 
 const MAX_LOG: usize = 100;
@@ -92,6 +93,7 @@ fn handle(client: TcpStream, log: &Log, node: &Mutex<Node>) -> io::Result<()> {
         match req.target.split('?').next().unwrap_or("/") {
             "/" => respond(client, "200 OK", "text/html; charset=utf-8", HOME)?,
             "/log" => serve_log(client, log)?,
+            path if path.starts_with("/api/") => api::serve(client, reader, &req, node)?,
             _ => site::serve(client, reader, &req, node)?,
         }
         return Ok(());

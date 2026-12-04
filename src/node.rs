@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 use crate::ledger::Ledger;
 use crate::mempool::Mempool;
 use crate::miner;
-use crate::tx::{self, State};
+use crate::tx::{self, State, Tx};
 use crate::wallet::Wallets;
 use crate::GENESIS_PREV;
 
@@ -44,6 +44,18 @@ impl Node {
         let id = tx.id();
         self.mempool.add(tx, self.ledger.state())?;
         Ok(id)
+    }
+
+    /// Accept a payment that was signed somewhere else. Returns the txid.
+    pub fn submit(&mut self, tx: Tx) -> Result<String, String> {
+        let id = tx.id();
+        self.mempool.add(tx, self.ledger.state())?;
+        Ok(id)
+    }
+
+    /// The nonce the next payment from `account` must use, counting pending ones.
+    pub fn next_nonce(&self, account: &str) -> Result<u64, String> {
+        self.mempool.next_nonce(self.ledger.state(), account)
     }
 
     /// Mine one block paying wallet `name`. Returns the block hash and height.

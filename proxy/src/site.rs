@@ -237,7 +237,7 @@ fn same_origin(req: &Request) -> bool {
     }
 }
 
-fn read_body(reader: BufReader<TcpStream>, req: &Request) -> Result<String, String> {
+pub fn read_body(reader: BufReader<TcpStream>, req: &Request) -> Result<String, String> {
     let len: u64 = header(req, "content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
     if len > MAX_BODY {
         return Err("form too large".into());
