@@ -89,6 +89,30 @@ impl Ledger {
         self.ingest(block, true, now())
     }
 
+    /// Switch to a different chain. Every block is checked first; if any fails,
+    /// nothing changes. Then the file is rewritten in one rename.
+    pub fn replace(&mut self, blocks: Vec<Block>) -> Result<(), String> {
+        let mut fresh = Self {
+            path: self.path.clone(),
+            blocks: Vec::new(),
+            state: State::default(),
+        };
+        let now = now();
+        for block in blocks {
+            fresh.ingest(block, false, now)?;
+        }
+        let mut text = String::new();
+        for block in &fresh.blocks {
+            text.push_str(&serde_json::to_string(block).map_err(|err| err.to_string())?);
+            text.push('\n');
+        }
+        let tmp = self.path.with_extension("jsonl.tmp");
+        fs::write(&tmp, text).map_err(|err| err.to_string())?;
+        fs::rename(&tmp, &self.path).map_err(|err| err.to_string())?;
+        *self = fresh;
+        Ok(())
+    }
+
     fn ingest(&mut self, block: Block, persist: bool, now: u64) -> Result<String, String> {
         let parent_hash = self.tip();
         let parent_time = self.tip_time();

@@ -1,35 +1,85 @@
 //! Catch up with another node by downloading its blocks over the JSON API.
 //!
-//! Every block goes through `Ledger::append`, the same checks as a block mined
-//! here, so a peer cannot slip in a fake one. Forks are not handled yet: if the
-//! peer's chain disagrees with ours, sync stops with an error.
+//! Every block is checked with the same rules as a block mined here, so a peer
+//! cannot slip in a fake one.
+//!
+//! If the two chains disagree, the longer one wins. Every block needs the same
+//! proof of work, so longer means more work. Payments from our blocks that lost
+//! go back into the mempool so they can be mined again.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
 use serde_json::Value;
 
-use crate::ledger::Block;
+use crate::ledger::{block_hash, Block};
 use crate::node::Node;
 
-/// Download every block the peer has that we do not. Returns how many were added.
-pub fn sync(node: &mut Node, peer: &str) -> Result<usize, String> {
+pub struct Synced {
+    /// Blocks taken from the peer.
+    pub added: usize,
+    /// Our own blocks that were thrown away because the peer's chain was longer.
+    pub dropped: usize,
+}
+
+pub fn sync(node: &mut Node, peer: &str) -> Result<Synced, String> {
+    let nothing = Synced { added: 0, dropped: 0 };
     let tip = get(peer, "/api/tip")?;
     let Some(peer_height) = tip["height"].as_u64() else {
-        return Ok(0);
+        return Ok(nothing);
     };
-    let mut added = 0;
-    for height in node.ledger.next_height()..=peer_height {
-        let reply = get(peer, &format!("/api/block/{height}"))?;
-        let block: Block = serde_json::from_value(reply["block"].clone())
-            .map_err(|err| format!("peer sent a bad block {height}: {err}"))?;
-        node.ledger
-            .append(block)
-            .map_err(|err| format!("rejected block {height} from peer: {err}"))?;
-        added += 1;
+    let peer_len = peer_height as usize + 1;
+    let our_len = node.ledger.blocks().len();
+    if peer_len <= our_len {
+        // On a tie we keep our chain: whoever we heard from first wins.
+        return Ok(nothing);
     }
+
+    // Walk back until our block at `fork - 1` is the same as the peer's.
+    let mut fork = our_len;
+    while fork > 0 && peer_hash(peer, fork - 1)? != block_hash(&node.ledger.blocks()[fork - 1]) {
+        fork -= 1;
+    }
+
+    let mut theirs = Vec::new();
+    for height in fork..peer_len {
+        theirs.push(peer_block(peer, height)?);
+    }
+    let added = theirs.len();
+
+    if fork == our_len {
+        for block in theirs {
+            node.ledger.append(block)?;
+        }
+        node.mempool.reconcile(node.ledger.state())?;
+        return Ok(Synced { added, dropped: 0 });
+    }
+
+    let ours = node.ledger.blocks().to_vec();
+    let mut chain = ours[..fork].to_vec();
+    chain.extend(theirs);
+    node.ledger
+        .replace(chain)
+        .map_err(|err| format!("peer's longer chain is invalid: {err}"))?;
     node.mempool.reconcile(node.ledger.state())?;
-    Ok(added)
+
+    // Rewards in the dropped blocks are gone; ordinary payments get another chance.
+    for block in &ours[fork..] {
+        for tx in block.txs.iter().skip(1) {
+            let _ = node.mempool.add(tx.clone(), node.ledger.state());
+        }
+    }
+    Ok(Synced { added, dropped: our_len - fork })
+}
+
+fn peer_block(peer: &str, height: usize) -> Result<Block, String> {
+    let reply = get(peer, &format!("/api/block/{height}"))?;
+    serde_json::from_value(reply["block"].clone()).map_err(|err| format!("peer sent a bad block {height}: {err}"))
+}
+
+fn peer_hash(peer: &str, height: usize) -> Result<String, String> {
+    let reply = get(peer, &format!("/api/block/{height}"))?;
+    reply["hash"].as_str().map(String::from).ok_or_else(|| format!("peer sent no hash for block {height}"))
 }
 
 /// A tiny HTTP GET. `peer` looks like `http://127.0.0.1:8080`.

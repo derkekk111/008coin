@@ -161,6 +161,36 @@ fn two_sequential_payments_mine_together() {
 }
 
 #[test]
+fn longer_fork_replaces_the_chain_and_bad_fork_changes_nothing() {
+    let mut a = Node::fresh();
+    let mut b = Node::fresh();
+    let alice = a.wallets.create("alice").unwrap().public.clone();
+    let bob = b.wallets.create("bob").unwrap().public.clone();
+
+    miner::seal(&mut a.ledger, &mut a.mempool, &alice).unwrap();
+    b.ledger.append(a.ledger.blocks()[0].clone()).unwrap();
+
+    miner::seal(&mut b.ledger, &mut b.mempool, &bob).unwrap();
+    miner::seal(&mut a.ledger, &mut a.mempool, &alice).unwrap();
+    miner::seal(&mut a.ledger, &mut a.mempool, &alice).unwrap();
+    assert_eq!(b.ledger.balance(&bob), REWARD);
+
+    let mut bad = a.ledger.blocks().to_vec();
+    bad[2].header.nonce = bad[2].header.nonce.wrapping_add(1);
+    assert!(b.ledger.replace(bad).is_err());
+    assert_eq!(b.ledger.blocks().len(), 2);
+    assert_eq!(b.ledger.balance(&bob), REWARD);
+
+    b.ledger.replace(a.ledger.blocks().to_vec()).unwrap();
+    assert_eq!(b.ledger.tip(), a.ledger.tip());
+    assert_eq!(b.ledger.balance(&bob), 0);
+    assert_eq!(b.ledger.balance(&alice), 3 * REWARD);
+
+    let reloaded = Node::open(b.dir.clone());
+    assert_eq!(reloaded.ledger.tip(), a.ledger.tip());
+}
+
+#[test]
 fn reward_transaction_is_not_a_signed_payment() {
     let mut state = tx::State::default();
     let reward = tx::Tx::reward(&coin::crypto::generate_keypair().1, 0);

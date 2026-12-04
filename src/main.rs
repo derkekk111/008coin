@@ -96,8 +96,9 @@ fn run() -> Result<(), String> {
         }
         "sync" => {
             let peer = arg(&args, 1, "peer url")?;
-            let added = coin::sync::sync(&mut app, peer)?;
-            println!("added: {added}");
+            let synced = coin::sync::sync(&mut app, peer)?;
+            println!("added: {}", synced.added);
+            println!("dropped: {}", synced.dropped);
             println!("height: {}", app.ledger.next_height() as i64 - 1);
         }
         "chain" => print_chain(&app),
