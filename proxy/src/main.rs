@@ -1,16 +1,31 @@
-//! A very basic HTTP forward proxy with a tiny web UI. std only, no dependencies.
+//! A very basic HTTP forward proxy plus a tiny 008 coin site. std plus the coin crate in `..`.
 //!
-//! Run:   cd proxy && cargo run            (listens on 127.0.0.1:8080; pass another addr as arg 1)
+//! Run:   cd proxy && cargo run
+//!        listens on 127.0.0.1:8080 and uses the CLI's ../data directory.
+//!        cargo run -- 127.0.0.1:8099 /tmp/coin-data   picks another address and data directory;
+//!        COIN_DATADIR=/tmp/coin-data cargo run also sets the data directory.
 //! Try:   curl -x http://127.0.0.1:8080 http://example.com/
 //!        curl -x http://127.0.0.1:8080 https://example.com/     (tunnelled via CONNECT)
-//! UI:    open http://127.0.0.1:8080/ in a browser (auto-refreshes, shows recent requests)
+//! Site:  open http://127.0.0.1:8080/ in a browser (logo, links to the coin pages)
+//!        /wallets  balances, send coins, mine a block, create a wallet
+//!        /pending  payments waiting to be mined
+//!        /chain    every block and its transactions
+//! Log:   open http://127.0.0.1:8080/log (auto-refreshes, shows recent requests)
+//!
+//! The site keeps the node in memory. Stop it before using the `coin` CLI on the
+//! same data directory, or the two will drift apart.
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use coin::node::Node;
+
+mod site;
 
 const MAX_LOG: usize = 100;
 
@@ -34,22 +49,36 @@ struct Request {
 
 fn main() {
     let addr = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:8080".to_string());
+    let datadir = std::env::args()
+        .nth(2)
+        .or_else(|| std::env::var("COIN_DATADIR").ok())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data"));
+    let node = match Node::open(&datadir) {
+        Ok(node) => Arc::new(Mutex::new(node)),
+        Err(e) => {
+            eprintln!("error: cannot open coin data in {}: {e}", datadir.display());
+            std::process::exit(1);
+        }
+    };
     let listener = TcpListener::bind(&addr).expect("bind");
-    println!("proxy listening on http://{addr}  (UI at http://{addr}/)");
+    println!("proxy listening on http://{addr}  (site at http://{addr}/, log at http://{addr}/log)");
+    println!("coin data directory: {}", datadir.display());
 
     let log: Log = Arc::new(Mutex::new(VecDeque::new()));
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
         let log = log.clone();
+        let node = node.clone();
         thread::spawn(move || {
-            if let Err(e) = handle(stream, &log) {
+            if let Err(e) = handle(stream, &log, &node) {
                 eprintln!("connection error: {e}");
             }
         });
     }
 }
 
-fn handle(client: TcpStream, log: &Log) -> io::Result<()> {
+fn handle(client: TcpStream, log: &Log, node: &Mutex<Node>) -> io::Result<()> {
     let peer = client.peer_addr().map(|a| a.to_string()).unwrap_or_default();
     let mut reader = BufReader::new(client.try_clone()?);
     let Some(req) = read_head(&mut reader)? else { return Ok(()) };
@@ -60,7 +89,11 @@ fn handle(client: TcpStream, log: &Log) -> io::Result<()> {
     } else if req.target.starts_with("http://") {
         forward(client, reader, &req)?
     } else if req.target.starts_with('/') {
-        serve_ui(client, log)?;
+        match req.target.split('?').next().unwrap_or("/") {
+            "/" => respond(client, "200 OK", "text/html; charset=utf-8", HOME)?,
+            "/log" => serve_log(client, log)?,
+            _ => site::serve(client, reader, &req, node)?,
+        }
         return Ok(());
     } else {
         respond(client, "400 Bad Request", "text/plain", "bad request target\n")?;
@@ -189,7 +222,21 @@ fn tunnel(mut client: TcpStream, req: &Request) -> io::Result<(String, u64)> {
     Ok(("tunnel".to_string(), up + down))
 }
 
-fn serve_ui(client: TcpStream, log: &Log) -> io::Result<()> {
+const HOME: &str = r##"<!doctype html><html><head><meta charset=utf-8><title>008 coin</title></head>
+<body style="margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center">
+<svg width="320" height="320" viewBox="0 0 200 200" role="img" aria-label="CMU Rust 008 coin">
+  <circle cx="100" cy="100" r="95" fill="#c41230"/>
+  <circle cx="100" cy="100" r="82" fill="none" stroke="#f74c00" stroke-width="6"/>
+  <circle cx="100" cy="100" r="72" fill="none" stroke="#fff" stroke-width="1.5" stroke-dasharray="3 4"/>
+  <text x="100" y="72" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="17" font-weight="bold" fill="#fff">CMU RUST</text>
+  <text x="100" y="125" text-anchor="middle" font-family="Courier New,monospace" font-size="54" font-weight="bold" fill="#fff">008</text>
+  <text x="100" y="152" text-anchor="middle" font-family="Helvetica,Arial,sans-serif" font-size="17" font-weight="bold" fill="#f74c00">COIN</text>
+</svg>
+<p><a href="/wallets">wallets</a> | <a href="/pending">pending</a> | <a href="/chain">chain</a> | <a href="/log">log</a></p>
+</body></html>
+"##;
+
+fn serve_log(client: TcpStream, log: &Log) -> io::Result<()> {
     let mut rows = String::new();
     for e in log.lock().unwrap().iter() {
         let t = e.when % 86400;
@@ -201,8 +248,8 @@ fn serve_ui(client: TcpStream, log: &Log) -> io::Result<()> {
     }
     let html = format!(
         "<!doctype html><html><head><meta charset=utf-8><meta http-equiv=refresh content=2>\
-         <title>proxy</title></head><body>\
-         <h1>proxy</h1><p>Point a client at this address as its HTTP proxy, e.g. \
+         <title>proxy log</title></head><body>\
+         <h1>proxy log</h1><p><a href=\"/\">home</a>. Point a client at this address as its HTTP proxy, e.g. \
          <code>curl -x http://HOST:PORT http://example.com/</code>. Page refreshes every 2s.</p>\
          <table border=1 cellpadding=3><tr><th>time (UTC)</th><th>client</th><th>method</th>\
          <th>target</th><th>status</th><th>bytes</th><th>ms</th></tr>\n{rows}</table></body></html>"

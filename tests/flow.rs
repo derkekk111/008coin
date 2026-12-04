@@ -31,10 +31,10 @@ struct Node {
 
 impl Node {
     fn open(dir: PathBuf) -> Self {
-        let ledger = Ledger::open(&dir.join("ledger.jsonl")).unwrap();
-        let mut mempool = Mempool::open(&dir.join("mempool.json")).unwrap();
+        let ledger = Ledger::open(dir.join("ledger.jsonl")).unwrap();
+        let mut mempool = Mempool::open(dir.join("mempool.json")).unwrap();
         mempool.reconcile(ledger.state()).unwrap();
-        let wallets = Wallets::open(&dir.join("wallets.json")).unwrap();
+        let wallets = Wallets::open(dir.join("wallets.json")).unwrap();
         Self {
             dir,
             ledger,

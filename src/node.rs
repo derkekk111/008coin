@@ -1,0 +1,89 @@
+//! A node is the ledger, mempool, and wallets of one data directory,
+//! plus the commands the CLI and the web site share.
+
+use std::fs;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use crate::ledger::Ledger;
+use crate::mempool::Mempool;
+use crate::miner;
+use crate::tx::{self, State};
+use crate::wallet::Wallets;
+use crate::GENESIS_PREV;
+
+pub struct Node {
+    pub ledger: Ledger,
+    pub mempool: Mempool,
+    pub wallets: Wallets,
+}
+
+impl Node {
+    pub fn open(dir: impl AsRef<Path>) -> Result<Self, String> {
+        let dir = dir.as_ref();
+        fs::create_dir_all(dir).map_err(|err| err.to_string())?;
+        let ledger = Ledger::open(dir.join("ledger.jsonl"))?;
+        let mut mempool = Mempool::open(dir.join("mempool.json"))?;
+        mempool.reconcile(ledger.state())?;
+        let wallets = Wallets::open(dir.join("wallets.json"))?;
+        Ok(Self {
+            ledger,
+            mempool,
+            wallets,
+        })
+    }
+
+    /// Sign a payment from wallet `from` into the mempool. Returns the txid.
+    pub fn send(&mut self, from: &str, to: &str, amount: u64) -> Result<String, String> {
+        let from_wallet = self.wallets.get(from)?.clone();
+        let to_public = self.wallets.resolve(to)?;
+        let nonce = self
+            .mempool
+            .next_nonce(self.ledger.state(), &from_wallet.public)?;
+        let tx = from_wallet.sign_payment(&to_public, amount, nonce)?;
+        let id = tx.id();
+        self.mempool.add(tx, self.ledger.state())?;
+        Ok(id)
+    }
+
+    /// Mine one block paying wallet `name`. Returns the block hash and height.
+    pub fn mine(&mut self, name: &str) -> Result<(String, u64), String> {
+        let public = self.wallets.get(name)?.public.clone();
+        miner::seal(&mut self.ledger, &mut self.mempool, &public)
+    }
+
+    /// Ledger state with every pending payment applied.
+    pub fn pending_state(&self) -> Result<State, String> {
+        let mut preview = self.ledger.state().clone();
+        for tx in self.mempool.iter() {
+            tx::apply_payment(&mut preview, tx)?;
+        }
+        Ok(preview)
+    }
+}
+
+/// Like [`Node::mine`], but the proof-of-work search runs without holding the lock.
+/// If another block lands meanwhile, the template is rebuilt and mining restarts.
+pub fn mine_shared(node: &Mutex<Node>, name: &str) -> Result<(String, u64), String> {
+    for _ in 0..10 {
+        let template = {
+            let node = lock(node);
+            let public = node.wallets.get(name)?.public.clone();
+            miner::template(&node.ledger, &node.mempool, &public)?
+        };
+        let block = miner::mine_block(&template.prev, template.txs, template.time);
+        let mut guard = lock(node);
+        let node = &mut *guard;
+        if node.ledger.tip().as_deref().unwrap_or(GENESIS_PREV) != template.prev {
+            continue;
+        }
+        let hash = node.ledger.append(block)?;
+        node.mempool.reconcile(node.ledger.state())?;
+        return Ok((hash, template.height));
+    }
+    Err("tip kept moving while mining; try again".into())
+}
+
+pub fn lock(node: &Mutex<Node>) -> MutexGuard<'_, Node> {
+    node.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}

@@ -1,6 +1,4 @@
-//! The mempool is the list of payments that are not in a block yet.
-//!
-//! A payment stays here until the miner puts it in the ledger.
+//! Payments that are valid but not in the ledger yet.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -13,31 +11,23 @@ pub struct Mempool {
 }
 
 impl Mempool {
-    pub fn open(path: &Path) -> Result<Mempool, String> {
-        let txs = if !path.exists() {
-            Vec::new()
-        } else {
-            let text = match fs::read_to_string(path) {
-                Ok(text) => text,
-                Err(error) => return Err(error.to_string()),
-            };
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref().to_path_buf();
+        let txs = if path.exists() {
+            let text = fs::read_to_string(&path).map_err(|err| err.to_string())?;
             if text.trim().is_empty() {
                 Vec::new()
             } else {
-                match serde_json::from_str(&text) {
-                    Ok(txs) => txs,
-                    Err(error) => return Err(format!("corrupt mempool: {error}")),
-                }
+                serde_json::from_str(&text).map_err(|err| format!("corrupt mempool: {err}"))?
             }
+        } else {
+            Vec::new()
         };
-        Ok(Mempool {
-            path: path.to_path_buf(),
-            txs,
-        })
+        Ok(Self { path, txs })
     }
 
-    pub fn txs(&self) -> &[Tx] {
-        &self.txs
+    pub fn iter(&self) -> impl Iterator<Item = &Tx> {
+        self.txs.iter()
     }
 
     pub fn len(&self) -> usize {
@@ -45,23 +35,18 @@ impl Mempool {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.txs.len() == 0
+        self.txs.is_empty()
     }
 
-    /// The nonce to use for this account's next payment.
-    /// Payments already waiting in the pool count.
+    /// Next nonce for `account`, counting payments already waiting.
     pub fn next_nonce(&self, state: &State, account: &str) -> Result<u64, String> {
         let mut preview = state.clone();
         for tx in &self.txs {
             tx::apply_payment(&mut preview, tx)?;
         }
-        match preview.nonces.get(account) {
-            Some(nonce) => Ok(*nonce),
-            None => Ok(0),
-        }
+        Ok(preview.nonces.get(account).copied().unwrap_or(0))
     }
 
-    /// Save a payment if it is valid against the ledger and the pool.
     pub fn add(&mut self, tx: Tx, state: &State) -> Result<(), String> {
         let mut preview = state.clone();
         for existing in &self.txs {
@@ -72,12 +57,11 @@ impl Mempool {
         self.save()
     }
 
-    /// Remove payments that the new ledger tip already spent or rejected.
+    /// Drop payments the ledger has already taken or that no longer validate.
     pub fn reconcile(&mut self, state: &State) -> Result<(), String> {
         let mut preview = state.clone();
         let mut kept = Vec::new();
-        let old_len = self.txs.len();
-
+        let before = self.txs.len();
         for tx in self.txs.drain(..) {
             let mut trial = preview.clone();
             if tx::apply_payment(&mut trial, &tx).is_ok() {
@@ -85,9 +69,8 @@ impl Mempool {
                 kept.push(tx);
             }
         }
-
         self.txs = kept;
-        if self.txs.len() != old_len {
+        if self.txs.len() != before {
             self.save()?;
         }
         Ok(())
@@ -95,17 +78,11 @@ impl Mempool {
 
     fn save(&self) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
-            if let Err(error) = fs::create_dir_all(parent) {
-                return Err(error.to_string());
-            }
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
-        let text = match serde_json::to_string_pretty(&self.txs) {
-            Ok(text) => text,
-            Err(error) => return Err(error.to_string()),
-        };
-        match fs::write(&self.path, text + "\n") {
-            Ok(()) => Ok(()),
-            Err(error) => Err(error.to_string()),
-        }
+        let text = serde_json::to_string_pretty(&self.txs).map_err(|err| err.to_string())?;
+        let tmp = self.path.with_extension("json.tmp");
+        fs::write(&tmp, text + "\n").map_err(|err| err.to_string())?;
+        fs::rename(&tmp, &self.path).map_err(|err| err.to_string())
     }
 }

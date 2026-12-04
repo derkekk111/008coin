@@ -5,6 +5,7 @@ edition = "2021"
 description = "A very basic HTTP forward proxy with a tiny web UI"
 
 [dependencies]
+coin = { path = ".." }
 
-# Keep this crate independent of the coin package in the parent directory.
+# Separate workspace so the coin package's `cargo test` does not build the proxy.
 [workspace]

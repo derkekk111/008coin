@@ -1,6 +1,5 @@
-//! The ledger is a file of blocks, one block per line.
-//!
-//! The file is only appended to. Balances come from reading it from the start.
+//! The ledger is an append-only file of blocks.
+//! The tip is the latest block. Balances are the result of replaying it.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -13,8 +12,8 @@ use crate::crypto::{self, sha256_hex};
 use crate::tx::{self, State, Tx};
 use crate::{GENESIS_PREV, MAX_FUTURE_SECS};
 
-/// The part of a block that gets hashed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Header {
     pub prev: String,
     pub tx_hash: String,
@@ -22,8 +21,8 @@ pub struct Header {
     pub nonce: u64,
 }
 
-/// A header plus the payments inside the block. The reward is txs[0].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Block {
     pub header: Header,
     pub txs: Vec<Tx>,
@@ -36,39 +35,27 @@ pub struct Ledger {
 }
 
 impl Ledger {
-    /// Load the file. An empty or missing file means there are no blocks yet.
-    pub fn open(path: &Path) -> Result<Ledger, String> {
-        let mut ledger = Ledger {
-            path: path.to_path_buf(),
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref().to_path_buf();
+        let mut ledger = Self {
+            path,
             blocks: Vec::new(),
             state: State::default(),
         };
-        if !path.exists() {
+        if !ledger.path.exists() {
             return Ok(ledger);
         }
-
-        let text = match fs::read_to_string(path) {
-            Ok(text) => text,
-            Err(error) => return Err(error.to_string()),
-        };
+        let text = fs::read_to_string(&ledger.path).map_err(|err| err.to_string())?;
         if text.is_empty() {
             return Ok(ledger);
         }
-
-        let mut line_number = 1;
-        for line in text.lines() {
+        for (index, line) in text.lines().enumerate() {
             if line.trim().is_empty() {
-                return Err(format!("corrupt ledger at line {line_number}"));
+                return Err(format!("corrupt ledger at line {}", index + 1));
             }
-            let block = match serde_json::from_str::<Block>(line) {
-                Ok(block) => block,
-                Err(error) => {
-                    return Err(format!("corrupt ledger at line {line_number}: {error}"));
-                }
-            };
-            // persist = false: the block is already in the file.
+            let block: Block = serde_json::from_str(line)
+                .map_err(|err| format!("corrupt ledger at line {}: {err}", index + 1))?;
             ledger.ingest(block, false, now())?;
-            line_number += 1;
         }
         Ok(ledger)
     }
@@ -81,38 +68,28 @@ impl Ledger {
         &self.blocks
     }
 
-    /// Height the next block will have. The first block is height 0.
+    /// Height of the next block. INIT/Genesis is height 0.
     pub fn next_height(&self) -> u64 {
         self.blocks.len() as u64
     }
 
     pub fn tip(&self) -> Option<String> {
-        match self.blocks.last() {
-            Some(block) => Some(block_hash(block)),
-            None => None,
-        }
+        self.blocks.last().map(block_hash)
     }
 
     pub fn tip_time(&self) -> Option<u64> {
-        match self.blocks.last() {
-            Some(block) => Some(block.header.time),
-            None => None,
-        }
+        self.blocks.last().map(|block| block.header.time)
     }
 
     pub fn balance(&self, public_key: &str) -> u64 {
-        match self.state.balances.get(public_key) {
-            Some(amount) => *amount,
-            None => 0,
-        }
+        self.state.balances.get(public_key).copied().unwrap_or(0)
     }
 
-    /// Check a new block and append it to the file.
     pub fn append(&mut self, block: Block) -> Result<String, String> {
         self.ingest(block, true, now())
     }
 
-    fn ingest(&mut self, block: Block, persist: bool, now_secs: u64) -> Result<String, String> {
+    fn ingest(&mut self, block: Block, persist: bool, now: u64) -> Result<String, String> {
         let parent_hash = self.tip();
         let parent_time = self.tip_time();
         let height = self.next_height();
@@ -122,70 +99,57 @@ impl Ledger {
             parent_time,
             height,
             &self.state,
-            now_secs,
+            now,
         )?;
         let hash = block_hash(&block);
         if persist {
-            self.save_block(&block)?;
+            self.persist(&block)?;
         }
         self.blocks.push(block);
         self.state = state;
         Ok(hash)
     }
 
-    fn save_block(&self, block: &Block) -> Result<(), String> {
+    fn persist(&self, block: &Block) -> Result<(), String> {
         if let Some(parent) = self.path.parent() {
-            if let Err(error) = fs::create_dir_all(parent) {
-                return Err(error.to_string());
-            }
+            fs::create_dir_all(parent).map_err(|err| err.to_string())?;
         }
-        let line = match serde_json::to_string(block) {
-            Ok(line) => line,
-            Err(error) => return Err(error.to_string()),
-        };
-        let mut file = match OpenOptions::new()
+        let line = serde_json::to_string(block).map_err(|err| err.to_string())?;
+        let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)
-        {
-            Ok(file) => file,
-            Err(error) => return Err(error.to_string()),
-        };
-        if let Err(error) = writeln!(file, "{line}") {
-            return Err(error.to_string());
-        }
-        if let Err(error) = file.flush() {
-            return Err(error.to_string());
-        }
+            .map_err(|err| err.to_string())?;
+        writeln!(file, "{line}").map_err(|err| err.to_string())?;
+        file.flush().map_err(|err| err.to_string())?;
         Ok(())
     }
 }
 
 pub fn header_hash(header: &Header) -> String {
-    let text = format!(
-        "prev={}\ntx_hash={}\ntime={}\nnonce={}",
-        header.prev, header.tx_hash, header.time, header.nonce
-    );
-    sha256_hex(text.as_bytes())
+    sha256_hex(header_bytes(header).as_bytes())
 }
 
 pub fn block_hash(block: &Block) -> String {
     header_hash(&block.header)
 }
 
-/// Reject the block on the first broken rule.
+fn header_bytes(header: &Header) -> String {
+    format!(
+        "prev={}\ntx_hash={}\ntime={}\nnonce={}",
+        header.prev, header.tx_hash, header.time, header.nonce
+    )
+}
+
 fn validate(
     block: &Block,
     parent_hash: Option<&str>,
     parent_time: Option<u64>,
     height: u64,
     state: &State,
-    now_secs: u64,
+    now: u64,
 ) -> Result<State, String> {
-    let expected_prev = match parent_hash {
-        Some(hash) => hash,
-        None => GENESIS_PREV,
-    };
+    let expected_prev = parent_hash.unwrap_or(GENESIS_PREV);
     if block.header.prev != expected_prev {
         return Err("block does not extend the tip".into());
     }
@@ -203,23 +167,20 @@ fn validate(
             return Err("block timestamp before parent".into());
         }
     }
-    if block.header.time > now_secs + MAX_FUTURE_SECS {
+    if block.header.time > now.saturating_add(MAX_FUTURE_SECS) {
         return Err("block timestamp too far in the future".into());
     }
-
     let mut next = state.clone();
     tx::apply_reward(&mut next, &block.txs[0], height)?;
-    let mut i = 1;
-    while i < block.txs.len() {
-        tx::apply_payment(&mut next, &block.txs[i])?;
-        i += 1;
+    for tx in block.txs.iter().skip(1) {
+        tx::apply_payment(&mut next, tx)?;
     }
     Ok(next)
 }
 
 pub fn now() -> u64 {
-    match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => duration.as_secs(),
-        Err(_) => 0,
-    }
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
 }
