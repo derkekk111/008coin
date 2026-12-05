@@ -6,19 +6,23 @@ and nodes that find each other's blocks and agree on one chain.
 
 It is a learning project. The keys in `data/` are fake and public. Don't use it for real money.
 
+![Home page](docs/home.png)
+
 ## What's inside
 
 | Path | What it is |
 |---|---|
-| `src/` | The coin library and the `coin` command-line tool |
+| `src/` | The coin library and the `coin` command-line tool (`clap`) |
+| `src/error.rs` | Custom [`Error`](src/error.rs) with hand-written `Display` and `From` |
 | `src/ledger.rs` | Blocks, the rules that check them, difficulty, and total work |
 | `src/tx.rs` | Payments, fees, and the mining reward |
 | `src/miner.rs` | Builds a block (highest fees first) and searches for the proof of work |
 | `src/sync.rs` | Downloads blocks from another node and switches to the chain with more work |
 | `proxy/` | The website and JSON API (and a basic HTTP proxy) |
 | `proxy/src/accounts.rs` | Sign-in: hashed passwords and session cookies |
-| `data/` | A small made-up chain: 9 blocks and 7 wallets, so the site isn't empty |
-| `tests/flow.rs` | Tests |
+| `data/` | A small made-up chain so the site isn't empty |
+| `tests/flow.rs` | Integration tests for the coin |
+| `docs/` | Screenshots of the website |
 
 ## Requirements
 
@@ -26,7 +30,7 @@ Rust with `cargo` ([rustup.rs](https://rustup.rs)). Nothing else.
 
 ## Command line
 
-Run these from the repo root. By default they use `./data`. Put `--datadir <folder>` before the command to use another folder.
+Run these from the repo root. By default they use `./data`. Pass `--datadir <folder>` to use another folder.
 
 ```bash
 cargo run -- new alice              # make a wallet (a key pair)
@@ -34,17 +38,25 @@ cargo run -- new bob
 cargo run -- mine alice             # mine a block; alice gets the reward
 cargo run -- balance alice          # 50
 cargo run -- send alice bob 10      # pay bob 10; it waits until the next block
-cargo run -- send alice bob 10 2    # same, with a fee of 2 for the miner
+cargo run -- send alice bob 10 -- 2 # same, with a fee of 2 (see note below)
 cargo run -- pending                # payments waiting to be mined
 cargo run -- mine alice
 cargo run -- balance bob            # 10 per confirmed payment
 cargo run -- chain                  # list every block
+cargo run -- help                   # every command, from clap
+```
+
+For `send` and `sign`, the optional fee is a positional argument after the required ones:
+
+```bash
+cargo run -- send alice bob 10 2
+cargo run -- sign alice bob 5 0 1   # amount 5, nonce 0, fee 1
 ```
 
 Other commands:
 
 - **`address <name>`:** print a wallet's public key.
-- **`sign <from> <to> <amount> <nonce> [fee]`:** sign a payment and print it as JSON, without sending it. The nonce must be the sender's next payment number; get it from `/api/nonce/<address>`.
+- **`sign <from> <to> <amount> <nonce> [fee]`:** sign a payment and print it as JSON, without sending it.
 - **`sync <http://host:port>`:** download new blocks from a running node.
 
 The command line reads `data/wallets.json` directly and does not ask for a password. Think of it as the node owner's admin tool.
@@ -58,7 +70,11 @@ cargo run
 
 Open http://127.0.0.1:8080. It uses `../data`.
 
+![Sign in](docs/signin.png)
+
 Click **Sign in**, then **Create an account**. That makes you a new wallet with its own key pair. To try a demo wallet, create an account with one of the demo names (`maya`, `jordan`, `sam`, `riley`, `alex`, `priya`, `noah`). The first person to pick a name that has no password yet gets that wallet.
+
+![Wallets](docs/wallets.png)
 
 | Page | What it shows |
 |---|---|
@@ -127,11 +143,17 @@ Mine on either website and the other follows within a few seconds. Payments spre
 - **The reward** is 50 coins, halving every 100 blocks: 50, 25, 12, 6, 3, 1, then 0. Total supply is capped at 9,700 coins.
 - **Forks:** when two nodes disagree, the chain with more total proof of work wins. Payments from the losing blocks go back into the pending list.
 
-## Tests
+## Tests and docs
 
 ```bash
 cargo test
+cd proxy && cargo test
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo doc --document-private-items --open
 ```
+
+The library has integration tests in `tests/flow.rs` and a few doc tests. The website has unit tests for form parsing, URL encoding, and password hashing.
 
 ## Known limits
 
@@ -140,3 +162,7 @@ cargo test
 - No HTTPS, so passwords and cookies cross the network in plain text. Only run it on your own computer or a network you trust.
 - Anyone can call `/api/announce` and make a node fetch from any address.
 - A node keeps its lock while downloading from a peer. A 10-second timeout stops two nodes from waiting on each other forever.
+
+## AI use
+
+Parts of this project were written with help from Cursor (an AI coding assistant): scaffolding, networking, the website, sign-in, and this README. I reviewed and can explain the code, and the design choices (proof of work, fees, sync, custodial sign-in) are intentional for the StuCo project.

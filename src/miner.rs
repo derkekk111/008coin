@@ -21,7 +21,7 @@ pub fn seal(
     ledger: &mut Ledger,
     mempool: &mut Mempool,
     reward_to: &str,
-) -> Result<(String, u64), String> {
+) -> crate::Result<(String, u64)> {
     let template = template(ledger, mempool, reward_to)?;
     let block = mine_block(&template.prev, template.txs, template.time, template.bits);
     let hash = ledger.append(block)?;
@@ -30,18 +30,23 @@ pub fn seal(
 }
 
 /// The reward plus the mempool payments that still apply, highest fee first.
-pub fn template(ledger: &Ledger, mempool: &Mempool, reward_to: &str) -> Result<Template, String> {
+pub fn template(ledger: &Ledger, mempool: &Mempool, reward_to: &str) -> crate::Result<Template> {
     if !crypto::is_pubkey(reward_to) {
-        return Err("invalid public key".into());
+        return Err(crate::Error::from("invalid public key"));
     }
     let height = ledger.next_height();
     let mut state = ledger.state().clone();
-    tx::apply_reward(&mut state, &Tx::reward(reward_to, crate::reward_at(height), height), height, 0)?;
+    tx::apply_reward(
+        &mut state,
+        &Tx::reward(reward_to, crate::reward_at(height), height),
+        height,
+        0,
+    )?;
 
     // A sender's payments must go in nonce order, so a high-fee payment can wait
     // for a cheaper earlier one. Keep passing over the list until nothing else fits.
     let mut waiting: Vec<&Tx> = mempool.iter().collect();
-    waiting.sort_by(|a, b| b.fee.cmp(&a.fee));
+    waiting.sort_by_key(|tx| std::cmp::Reverse(tx.fee));
     let mut payments = Vec::new();
     loop {
         let before = payments.len();
@@ -63,7 +68,11 @@ pub fn template(ledger: &Ledger, mempool: &Mempool, reward_to: &str) -> Result<T
     }
 
     let fees: u64 = payments.iter().map(|tx| tx.fee).sum();
-    let mut txs = vec![Tx::reward(reward_to, crate::reward_at(height) + fees, height)];
+    let mut txs = vec![Tx::reward(
+        reward_to,
+        crate::reward_at(height) + fees,
+        height,
+    )];
     txs.extend(payments);
 
     let prev = ledger.tip().unwrap_or_else(|| GENESIS_PREV.to_string());
@@ -77,6 +86,7 @@ pub fn template(ledger: &Ledger, mempool: &Mempool, reward_to: &str) -> Result<T
     })
 }
 
+/// Search for a nonce whose header hash has `bits` leading zero bits.
 pub fn mine_block(prev: &str, txs: Vec<Tx>, time: u64, bits: u32) -> Block {
     let tx_hash = tx::tx_root(&txs);
     let mut header = Header {

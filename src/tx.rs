@@ -7,12 +7,14 @@ use crate::crypto::{self, sha256_hex};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+/// A payment or a mining reward.
 pub struct Tx {
     pub from: String,
     pub to: String,
     pub amount: u64,
     /// Left out of the JSON when 0, so payments from before fees existed are unchanged.
     #[serde(default, skip_serializing_if = "is_zero")]
+    /// Coins the sender pays the miner. Omitted from JSON when zero.
     pub fee: u64,
     pub nonce: u64,
     pub signature: String,
@@ -58,11 +60,13 @@ impl Tx {
         .into_bytes()
     }
 
+    /// Transaction id: SHA-256 of [`Self::committed_bytes`].
     pub fn id(&self) -> String {
         sha256_hex(&self.committed_bytes())
     }
 }
 
+/// Hash of every transaction id in a block, in order.
 pub fn tx_root(txs: &[Tx]) -> String {
     let mut body = String::new();
     for tx in txs {
@@ -74,13 +78,14 @@ pub fn tx_root(txs: &[Tx]) -> String {
 
 /// Balances and the next nonce for each account. Rebuilt from the ledger.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Balances and next nonces, rebuilt by replaying the ledger.
 pub struct State {
     pub balances: std::collections::BTreeMap<String, u64>,
     pub nonces: std::collections::BTreeMap<String, u64>,
 }
 
 /// `fees` is the total fee of every payment in the block; the miner keeps them.
-pub fn apply_reward(state: &mut State, tx: &Tx, height: u64, fees: u64) -> Result<(), String> {
+pub fn apply_reward(state: &mut State, tx: &Tx, height: u64, fees: u64) -> crate::Result<()> {
     if tx.from != "coinbase" || !tx.signature.is_empty() || tx.fee != 0 {
         return Err("malformed reward".into());
     }
@@ -96,7 +101,8 @@ pub fn apply_reward(state: &mut State, tx: &Tx, height: u64, fees: u64) -> Resul
     credit(state, &tx.to, tx.amount)
 }
 
-pub fn apply_payment(state: &mut State, tx: &Tx) -> Result<(), String> {
+/// Move coins from sender to recipient after checking the signature.
+pub fn apply_payment(state: &mut State, tx: &Tx) -> crate::Result<()> {
     if tx.from == "coinbase" {
         return Err("malformed transaction".into());
     }
@@ -111,12 +117,19 @@ pub fn apply_payment(state: &mut State, tx: &Tx) -> Result<(), String> {
     }
     let expected = state.nonces.get(&tx.from).copied().unwrap_or(0);
     if tx.nonce != expected {
-        return Err(format!("bad nonce: expected {expected}"));
+        return Err(crate::Error::from(format!(
+            "bad nonce: expected {expected}"
+        )));
     }
-    let total = tx.amount.checked_add(tx.fee).ok_or("amount overflow")?;
+    let total = tx
+        .amount
+        .checked_add(tx.fee)
+        .ok_or_else(|| crate::Error::from("amount overflow"))?;
     let balance = state.balances.get(&tx.from).copied().unwrap_or(0);
     if balance < total {
-        return Err(format!("insufficient funds: have {balance} need {total}"));
+        return Err(crate::Error::from(format!(
+            "insufficient funds: have {balance} need {total}"
+        )));
     }
     debit(state, &tx.from, total)?;
     credit(state, &tx.to, tx.amount)?;
@@ -124,16 +137,20 @@ pub fn apply_payment(state: &mut State, tx: &Tx) -> Result<(), String> {
     Ok(())
 }
 
-fn credit(state: &mut State, account: &str, amount: u64) -> Result<(), String> {
+fn credit(state: &mut State, account: &str, amount: u64) -> crate::Result<()> {
     let balance = state.balances.get(account).copied().unwrap_or(0);
-    let balance = balance.checked_add(amount).ok_or("balance overflow")?;
+    let balance = balance
+        .checked_add(amount)
+        .ok_or_else(|| crate::Error::from("balance overflow"))?;
     state.balances.insert(account.to_string(), balance);
     Ok(())
 }
 
-fn debit(state: &mut State, account: &str, amount: u64) -> Result<(), String> {
+fn debit(state: &mut State, account: &str, amount: u64) -> crate::Result<()> {
     let balance = state.balances.get(account).copied().unwrap_or(0);
-    let balance = balance.checked_sub(amount).ok_or("insufficient funds")?;
+    let balance = balance
+        .checked_sub(amount)
+        .ok_or_else(|| crate::Error::from("insufficient funds"))?;
     state.balances.insert(account.to_string(), balance);
     Ok(())
 }

@@ -54,7 +54,9 @@ struct Request {
 }
 
 fn main() {
-    let addr = std::env::args().nth(1).unwrap_or_else(|| "127.0.0.1:8080".to_string());
+    let addr = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "127.0.0.1:8080".to_string());
     let datadir = std::env::args()
         .nth(2)
         .or_else(|| std::env::var("COIN_DATADIR").ok())
@@ -77,7 +79,9 @@ fn main() {
         .unwrap_or_default();
     peers::init(format!("http://{addr}"), &peer_list);
     let listener = TcpListener::bind(&addr).expect("bind");
-    println!("proxy listening on http://{addr}  (site at http://{addr}/, log at http://{addr}/log)");
+    println!(
+        "proxy listening on http://{addr}  (site at http://{addr}/, log at http://{addr}/log)"
+    );
     println!("coin data directory: {}", datadir.display());
     println!("peers: {:?}", peers::list());
 
@@ -95,9 +99,14 @@ fn main() {
 }
 
 fn handle(client: TcpStream, log: &Log, node: &Mutex<Node>) -> io::Result<()> {
-    let peer = client.peer_addr().map(|a| a.to_string()).unwrap_or_default();
+    let peer = client
+        .peer_addr()
+        .map(|a| a.to_string())
+        .unwrap_or_default();
     let mut reader = BufReader::new(client.try_clone()?);
-    let Some(req) = read_head(&mut reader)? else { return Ok(()) };
+    let Some(req) = read_head(&mut reader)? else {
+        return Ok(());
+    };
     let start = Instant::now();
 
     let (status, bytes) = if req.method == "CONNECT" {
@@ -112,7 +121,12 @@ fn handle(client: TcpStream, log: &Log, node: &Mutex<Node>) -> io::Result<()> {
         }
         return Ok(());
     } else {
-        respond(client, "400 Bad Request", "text/plain", "bad request target\n")?;
+        respond(
+            client,
+            "400 Bad Request",
+            "text/plain",
+            "bad request target\n",
+        )?;
         ("400".to_string(), 0)
     };
 
@@ -125,7 +139,10 @@ fn handle(client: TcpStream, log: &Log, node: &Mutex<Node>) -> io::Result<()> {
         bytes,
         millis: start.elapsed().as_millis(),
     };
-    println!("{} {} -> {} ({} bytes, {} ms)", entry.method, entry.target, entry.status, entry.bytes, entry.millis);
+    println!(
+        "{} {} -> {} ({} bytes, {} ms)",
+        entry.method, entry.target, entry.status, entry.bytes, entry.millis
+    );
     let mut log = log.lock().unwrap();
     log.push_front(entry);
     log.truncate(MAX_LOG);
@@ -157,23 +174,40 @@ fn read_head(reader: &mut BufReader<TcpStream>) -> io::Result<Option<Request>> {
             headers.push((k.trim().to_string(), v.trim().to_string()));
         }
     }
-    Ok(Some(Request { method, target, headers }))
+    Ok(Some(Request {
+        method,
+        target,
+        headers,
+    }))
 }
 
 /// Plain HTTP: rewrite absolute-form target to origin-form, force `Connection: close`,
 /// then stream the upstream response back until it closes.
-fn forward(mut client: TcpStream, mut reader: BufReader<TcpStream>, req: &Request) -> io::Result<(String, u64)> {
+fn forward(
+    mut client: TcpStream,
+    mut reader: BufReader<TcpStream>,
+    req: &Request,
+) -> io::Result<(String, u64)> {
     let rest = &req.target["http://".len()..];
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    let host_port = if authority.contains(':') { authority.to_string() } else { format!("{authority}:80") };
+    let host_port = if authority.contains(':') {
+        authority.to_string()
+    } else {
+        format!("{authority}:80")
+    };
 
     let mut upstream = match TcpStream::connect(&host_port) {
         Ok(s) => s,
         Err(e) => {
-            respond(client, "502 Bad Gateway", "text/plain", &format!("upstream connect failed: {e}\n"))?;
+            respond(
+                client,
+                "502 Bad Gateway",
+                "text/plain",
+                &format!("upstream connect failed: {e}\n"),
+            )?;
             return Ok(("502".to_string(), 0));
         }
     };
@@ -182,7 +216,10 @@ fn forward(mut client: TcpStream, mut reader: BufReader<TcpStream>, req: &Reques
     let mut content_length = 0u64;
     for (k, v) in &req.headers {
         let lk = k.to_ascii_lowercase();
-        if matches!(lk.as_str(), "connection" | "proxy-connection" | "keep-alive") {
+        if matches!(
+            lk.as_str(),
+            "connection" | "proxy-connection" | "keep-alive"
+        ) {
             continue;
         }
         if lk == "content-length" {
@@ -219,7 +256,12 @@ fn tunnel(mut client: TcpStream, req: &Request) -> io::Result<(String, u64)> {
     let upstream = match TcpStream::connect(&req.target) {
         Ok(s) => s,
         Err(e) => {
-            respond(client, "502 Bad Gateway", "text/plain", &format!("upstream connect failed: {e}\n"))?;
+            respond(
+                client,
+                "502 Bad Gateway",
+                "text/plain",
+                &format!("upstream connect failed: {e}\n"),
+            )?;
             return Ok(("502".to_string(), 0));
         }
     };
@@ -255,7 +297,13 @@ fn serve_log(client: TcpStream, log: &Log, req: &Request) -> io::Result<()> {
          <table><tr><th>Time (UTC)</th><th>Client</th><th>Method</th><th>Target</th><th>Status</th><th>Bytes</th><th>ms</th></tr>\n{rows}</table></div>"
     );
     let user = site::signed_in(req);
-    let html = site::layout("Log", "/log", "<meta http-equiv=refresh content=2>", user.as_deref(), &body);
+    let html = site::layout(
+        "Log",
+        "/log",
+        "<meta http-equiv=refresh content=2>",
+        user.as_deref(),
+        &body,
+    );
     respond(client, "200 OK", "text/html; charset=utf-8", &html)
 }
 
@@ -268,9 +316,15 @@ fn respond(mut client: TcpStream, status: &str, ctype: &str, body: &str) -> io::
 }
 
 fn esc(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }

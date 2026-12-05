@@ -199,7 +199,10 @@ fn reward_transaction_is_not_a_signed_payment() {
     assert!(tx::apply_payment(&mut state, &reward).is_err());
 
     let greedy = tx::Tx::reward(&reward.to, REWARD + 1, 1);
-    assert_eq!(tx::apply_reward(&mut state, &greedy, 1, 0).unwrap_err(), "bad reward");
+    assert_eq!(
+        tx::apply_reward(&mut state, &greedy, 1, 0).unwrap_err(),
+        "bad reward"
+    );
 }
 
 #[test]
@@ -221,7 +224,10 @@ fn fee_goes_to_the_miner() {
 
     let mut cheat = wallet.sign_payment_with_fee(&bob, 1, 1, 1).unwrap();
     cheat.fee = 30;
-    assert_eq!(node.mempool.add(cheat, node.ledger.state()).unwrap_err(), "bad signature");
+    assert_eq!(
+        node.mempool.add(cheat, node.ledger.state()).unwrap_err(),
+        "bad signature"
+    );
 }
 
 #[test]
@@ -248,7 +254,10 @@ fn fast_blocks_make_mining_harder() {
     let (hash, _) = miner::seal(&mut node.ledger, &mut node.mempool, &alice).unwrap();
     assert!(hash.starts_with("0000"), "{hash}");
     assert!(u8::from_str_radix(&hash[4..5], 16).unwrap() < 8, "{hash}");
-    assert_eq!(node.ledger.work() - before, 1 << (coin::DIFFICULTY_BITS + 1));
+    assert_eq!(
+        node.ledger.work() - before,
+        1 << (coin::DIFFICULTY_BITS + 1)
+    );
 }
 
 #[test]

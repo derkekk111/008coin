@@ -36,15 +36,25 @@ static ACCOUNTS: OnceLock<Mutex<Accounts>> = OnceLock::new();
 pub fn init(datadir: &std::path::Path) -> Result<(), String> {
     let path = datadir.join("accounts.json");
     let passwords = match fs::read_to_string(&path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|err| format!("corrupt accounts file: {err}"))?,
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|err| format!("corrupt accounts file: {err}"))?
+        }
         Err(_) => BTreeMap::new(),
     };
-    let _ = ACCOUNTS.set(Mutex::new(Accounts { path, passwords, sessions: HashMap::new() }));
+    let _ = ACCOUNTS.set(Mutex::new(Accounts {
+        path,
+        passwords,
+        sessions: HashMap::new(),
+    }));
     Ok(())
 }
 
 fn accounts() -> std::sync::MutexGuard<'static, Accounts> {
-    ACCOUNTS.get().expect("accounts::init not called").lock().unwrap_or_else(|e| e.into_inner())
+    ACCOUNTS
+        .get()
+        .expect("accounts::init not called")
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 fn hash(salt: &str, password: &str) -> String {
@@ -61,7 +71,9 @@ pub fn has_password(name: &str) -> bool {
 
 pub fn check_new_password(password: &str) -> Result<(), String> {
     if password.len() < MIN_PASSWORD {
-        return Err(format!("password must be at least {MIN_PASSWORD} characters"));
+        return Err(format!(
+            "password must be at least {MIN_PASSWORD} characters"
+        ));
     }
     Ok(())
 }
@@ -70,7 +82,10 @@ pub fn check_new_password(password: &str) -> Result<(), String> {
 pub fn set_password(name: &str, password: &str) -> Result<(), String> {
     check_new_password(password)?;
     let salt = random_hex();
-    let stored = Stored { hash: hash(&salt, password), salt };
+    let stored = Stored {
+        hash: hash(&salt, password),
+        salt,
+    };
     let mut accounts = accounts();
     if accounts.passwords.contains_key(name) {
         return Err(format!("{name} already has an account; sign in instead"));
@@ -83,7 +98,10 @@ pub fn set_password(name: &str, password: &str) -> Result<(), String> {
 }
 
 pub fn check(name: &str, password: &str) -> bool {
-    let saved = accounts().passwords.get(name).map(|s| (s.salt.clone(), s.hash.clone()));
+    let saved = accounts()
+        .passwords
+        .get(name)
+        .map(|s| (s.salt.clone(), s.hash.clone()));
     match saved {
         Some((salt, saved_hash)) => hash(&salt, password) == saved_hash,
         None => false,
@@ -102,4 +120,22 @@ pub fn end_session(token: &str) {
 
 pub fn user(token: &str) -> Option<String> {
     accounts().sessions.get(token).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn password_must_be_at_least_eight_characters() {
+        assert!(check_new_password("short").is_err());
+        assert!(check_new_password("longenough").is_ok());
+    }
+
+    #[test]
+    fn hash_is_stable_and_password_sensitive() {
+        assert_eq!(hash("salt", "secret"), hash("salt", "secret"));
+        assert_ne!(hash("salt", "secret"), hash("salt", "other"));
+        assert_ne!(hash("salt", "secret"), hash("other", "secret"));
+    }
 }

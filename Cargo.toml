@@ -5,6 +5,7 @@ edition = "2021"
 description = "A one-node coin: ledger, wallet, mempool, and miner"
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 hex = "0.4"
 rand = "0.8"

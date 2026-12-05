@@ -13,7 +13,12 @@ use crate::{accounts, esc, peers, respond, Request};
 
 const MAX_BODY: u64 = 16 * 1024;
 
-pub fn serve(client: TcpStream, reader: BufReader<TcpStream>, req: &Request, node: &Mutex<Node>) -> io::Result<()> {
+pub fn serve(
+    client: TcpStream,
+    reader: BufReader<TcpStream>,
+    req: &Request,
+    node: &Mutex<Node>,
+) -> io::Result<()> {
     let (path, query) = req.target.split_once('?').unwrap_or((&req.target, ""));
     let user = signed_in(req);
     let user = user.as_deref();
@@ -24,18 +29,36 @@ pub fn serve(client: TcpStream, reader: BufReader<TcpStream>, req: &Request, nod
         }
         ("GET", "/signin") => {
             let body = signin_page(user, &parse_form(query));
-            page(client, "Sign in", "/signin", user, "Your password unlocks your wallet on this node", &body)
+            page(
+                client,
+                "Sign in",
+                "/signin",
+                user,
+                "Your password unlocks your wallet on this node",
+                &body,
+            )
         }
         ("GET", "/wallets") => {
             let node = node::lock(node);
             let body = wallets_page(&node, user, &parse_form(query));
-            let subtitle = format!("{} blocks &middot; {} pending", node.ledger.blocks().len(), node.mempool.len());
+            let subtitle = format!(
+                "{} blocks &middot; {} pending",
+                node.ledger.blocks().len(),
+                node.mempool.len()
+            );
             page(client, "Wallets", "/wallets", user, &subtitle, &body)
         }
         ("GET", "/pending") => {
             let node = node::lock(node);
             let body = pending_page(&node);
-            page(client, "Pending", "/pending", user, "Payments waiting for the next block", &body)
+            page(
+                client,
+                "Pending",
+                "/pending",
+                user,
+                "Payments waiting for the next block",
+                &body,
+            )
         }
         ("GET", "/chain") => {
             let node = node::lock(node);
@@ -49,7 +72,12 @@ pub fn serve(client: TcpStream, reader: BufReader<TcpStream>, req: &Request, nod
         }
         ("POST", "/signin" | "/signup" | "/signout" | "/send" | "/mine") => {
             if !same_origin(req) {
-                return respond(client, "403 Forbidden", "text/plain", "cross-origin form post refused\n");
+                return respond(
+                    client,
+                    "403 Forbidden",
+                    "text/plain",
+                    "cross-origin form post refused\n",
+                );
             }
             let form = match read_body(reader, req) {
                 Ok(body) => parse_form(&body),
@@ -58,7 +86,9 @@ pub fn serve(client: TcpStream, reader: BufReader<TcpStream>, req: &Request, nod
             match path {
                 "/signin" | "/signup" => match sign_in(node, path == "/signup", &form) {
                     Ok((token, msg)) => {
-                        let cookie = format!("Set-Cookie: session={token}; Path=/; HttpOnly; SameSite=Lax\r\n");
+                        let cookie = format!(
+                            "Set-Cookie: session={token}; Path=/; HttpOnly; SameSite=Lax\r\n"
+                        );
                         redirect(client, &format!("/wallets?msg={}", encode(&msg)), &cookie)
                     }
                     Err(err) => redirect(client, &format!("/signin?err={}", encode(&err)), ""),
@@ -73,7 +103,11 @@ pub fn serve(client: TcpStream, reader: BufReader<TcpStream>, req: &Request, nod
                     let Some(user) = user else {
                         return redirect(client, "/signin?err=sign%20in%20first", "");
                     };
-                    let result = if path == "/send" { send(node, user, &form) } else { mine(node, user) };
+                    let result = if path == "/send" {
+                        send(node, user, &form)
+                    } else {
+                        mine(node, user)
+                    };
                     let location = match result {
                         Ok(msg) => format!("/wallets?msg={}", encode(&msg)),
                         Err(err) => format!("/wallets?err={}", encode(&err)),
@@ -82,9 +116,16 @@ pub fn serve(client: TcpStream, reader: BufReader<TcpStream>, req: &Request, nod
                 }
             }
         }
-        (_, "/wallets" | "/pending" | "/chain" | "/signin" | "/signup" | "/signout" | "/send" | "/mine") => {
-            respond(client, "405 Method Not Allowed", "text/plain", "method not allowed\n")
-        }
+        (
+            _,
+            "/wallets" | "/pending" | "/chain" | "/signin" | "/signup" | "/signout" | "/send"
+            | "/mine",
+        ) => respond(
+            client,
+            "405 Method Not Allowed",
+            "text/plain",
+            "method not allowed\n",
+        ),
         _ => respond(client, "404 Not Found", "text/plain", "not found\n"),
     }
 }
@@ -103,7 +144,11 @@ pub fn signed_in(req: &Request) -> Option<String> {
 }
 
 /// Sign in, or (for `/signup`) make an account first. Returns a new session token.
-fn sign_in(node: &Mutex<Node>, signup: bool, form: &[(String, String)]) -> Result<(String, String), String> {
+fn sign_in(
+    node: &Mutex<Node>,
+    signup: bool,
+    form: &[(String, String)],
+) -> Result<(String, String), String> {
     let name = field(form, "name")?;
     let password = field(form, "password")?;
     let msg = if signup {
@@ -113,7 +158,10 @@ fn sign_in(node: &Mutex<Node>, signup: bool, form: &[(String, String)]) -> Resul
         }
         let claimed = node::lock(node).wallets.get(name).is_ok();
         if !claimed {
-            node::lock(node).wallets.create(name)?;
+            node::lock(node)
+                .wallets
+                .create(name)
+                .map_err(|err| err.to_string())?;
         }
         accounts::set_password(name, password)?;
         if claimed {
@@ -142,7 +190,9 @@ fn send(node: &Mutex<Node>, from: &str, form: &[(String, String)]) -> Result<Str
         Ok(text) => text.parse().map_err(|_| "fee must be a number")?,
         Err(_) => 0,
     };
-    let tx = node::lock(node).send(from, to, amount, fee)?;
+    let tx = node::lock(node)
+        .send(from, to, amount, fee)
+        .map_err(|err| err.to_string())?;
     peers::forward_tx(serde_json::to_string(&tx).map_err(|err| err.to_string())?);
     Ok(format!(
         "sent {amount} (fee {fee}) from {from} to {to}; txid {} is pending until the next block is mined",
@@ -151,10 +201,12 @@ fn send(node: &Mutex<Node>, from: &str, form: &[(String, String)]) -> Result<Str
 }
 
 fn mine(node: &Mutex<Node>, name: &str) -> Result<String, String> {
-    let (hash, height) = node::mine_shared(node, name)?;
+    let (hash, height) = node::mine_shared(node, name).map_err(|err| err.to_string())?;
     let paid = node::lock(node).ledger.blocks()[height as usize].txs[0].amount;
     peers::announce_block();
-    Ok(format!("mined block {height} ({hash}); {paid} coins to {name}"))
+    Ok(format!(
+        "mined block {height} ({hash}); {paid} coins to {name}"
+    ))
 }
 
 /// The look of stuco.rs: navy background, peach headings and links, thin row lines.
@@ -244,9 +296,20 @@ pub fn logo(size: u32) -> String {
 
 /// Every page: the sticky top bar, the body, and the footer. `active` is the
 /// path of the current page, so its link is highlighted.
-pub fn layout(title: &str, active: &str, head_extra: &str, user: Option<&str>, body: &str) -> String {
+pub fn layout(
+    title: &str,
+    active: &str,
+    head_extra: &str,
+    user: Option<&str>,
+    body: &str,
+) -> String {
     let mut links = String::new();
-    for (href, name) in [("/wallets", "Wallets"), ("/pending", "Pending"), ("/chain", "Chain"), ("/log", "Log")] {
+    for (href, name) in [
+        ("/wallets", "Wallets"),
+        ("/pending", "Pending"),
+        ("/chain", "Chain"),
+        ("/log", "Log"),
+    ] {
         let class = if href == active { " class=active" } else { "" };
         let _ = write!(links, "<a href={href}{class}>{name}</a>");
     }
@@ -259,7 +322,11 @@ pub fn layout(title: &str, active: &str, head_extra: &str, user: Option<&str>, b
             );
         }
         None => {
-            let class = if active == "/signin" { " class=active" } else { "" };
+            let class = if active == "/signin" {
+                " class=active"
+            } else {
+                ""
+            };
             let _ = write!(links, "<a href=/signin{class}>Sign in</a>");
         }
     }
@@ -273,13 +340,22 @@ pub fn layout(title: &str, active: &str, head_extra: &str, user: Option<&str>, b
     )
 }
 
-fn page(client: TcpStream, title: &str, active: &str, user: Option<&str>, subtitle: &str, body: &str) -> io::Result<()> {
+fn page(
+    client: TcpStream,
+    title: &str,
+    active: &str,
+    user: Option<&str>,
+    subtitle: &str,
+    body: &str,
+) -> io::Result<()> {
     let html = layout(
         title,
         active,
         "",
         user,
-        &format!("<div class=title><h1>{title}</h1><p>{subtitle}</p></div><div class=wrap>{body}</div>"),
+        &format!(
+            "<div class=title><h1>{title}</h1><p>{subtitle}</p></div><div class=wrap>{body}</div>"
+        ),
     );
     respond(client, "200 OK", "text/html; charset=utf-8", &html)
 }
@@ -289,13 +365,22 @@ fn short(key: &str) -> String {
     if key.len() <= 20 {
         return format!("<code>{}</code>", esc(key));
     }
-    format!("<code title=\"{0}\">{1}&hellip;{2}</code>", esc(key), esc(&key[..10]), esc(&key[key.len() - 6..]))
+    format!(
+        "<code title=\"{0}\">{1}&hellip;{2}</code>",
+        esc(key),
+        esc(&key[..10]),
+        esc(&key[key.len() - 6..])
+    )
 }
 
 /// A wallet name if we have one, otherwise the short key.
 fn who(node: &Node, key: &str) -> String {
     let label = node.wallets.label(key);
-    if label == key { short(key) } else { esc(&label) }
+    if label == key {
+        short(key)
+    } else {
+        esc(&label)
+    }
 }
 
 fn ago(time: u64) -> String {
@@ -317,7 +402,11 @@ pub fn home_page(node: &Node, user: Option<&str>) -> String {
         0 => "none yet".to_string(),
         n => (n - 1).to_string(),
     };
-    let tip = node.ledger.tip().map(|hash| short(&hash)).unwrap_or_else(|| "&mdash;".into());
+    let tip = node
+        .ledger
+        .tip()
+        .map(|hash| short(&hash))
+        .unwrap_or_else(|| "&mdash;".into());
     let body = format!(
         "<div class=hero><div class=hero-card>{logo}<div><h1>008 coin</h1><p>CMU 98-008 &middot; a proof-of-work coin in Rust</p></div></div></div>\
          <div class=wrap><p class=lead>008 coin is a small cryptocurrency written from scratch for the CMU Rust StuCo. \
@@ -389,7 +478,11 @@ fn wallets_page(node: &Node, user: Option<&str>, query: &[(String, String)]) -> 
 
     html.push_str("<h2>Everyone</h2><table><tr><th>Name</th><th>Balance</th><th>Address</th></tr>");
     for wallet in node.wallets.iter() {
-        let you = if user == Some(wallet.name.as_str()) { " <span class=badge>you</span>" } else { "" };
+        let you = if user == Some(wallet.name.as_str()) {
+            " <span class=badge>you</span>"
+        } else {
+            ""
+        };
         let _ = write!(
             html,
             "<tr><td class=key>{}{you}</td><td class=num>{}</td><td>{}</td></tr>",
@@ -399,7 +492,11 @@ fn wallets_page(node: &Node, user: Option<&str>, query: &[(String, String)]) -> 
         );
     }
     for (key, balance) in &others {
-        let _ = write!(html, "<tr><td class=muted>not on this node</td><td class=num>{balance}</td><td>{}</td></tr>", short(key));
+        let _ = write!(
+            html,
+            "<tr><td class=muted>not on this node</td><td class=num>{balance}</td><td>{}</td></tr>",
+            short(key)
+        );
     }
     html.push_str("</table>");
     html
@@ -413,14 +510,22 @@ fn action_cards(node: &Node, me: &str, others: &[(&String, &u64)]) -> String {
     for wallet in node.wallets.iter().filter(|w| w.name != me) {
         let name = esc(&wallet.name);
         let balance = node.ledger.balance(&wallet.public);
-        let _ = write!(to_options, "<option value=\"{name}\">{name} &middot; {balance} coins</option>");
+        let _ = write!(
+            to_options,
+            "<option value=\"{name}\">{name} &middot; {balance} coins</option>"
+        );
     }
     to_options.push_str("</optgroup>");
     if !others.is_empty() {
         to_options.push_str("<optgroup label=\"Other accounts\">");
         for (key, balance) in others {
             let key = esc(key);
-            let _ = write!(to_options, "<option value=\"{key}\">{}&hellip;{} &middot; {balance} coins</option>", &key[..10], &key[key.len() - 6..]);
+            let _ = write!(
+                to_options,
+                "<option value=\"{key}\">{}&hellip;{} &middot; {balance} coins</option>",
+                &key[..10],
+                &key[key.len() - 6..]
+            );
         }
         to_options.push_str("</optgroup>");
     }
@@ -503,15 +608,32 @@ fn chain_page(node: &Node) -> String {
     if blocks.is_empty() {
         return "<p class=muted style=\"text-align:center\">No blocks yet. Mine one from <a href=/wallets>wallets</a>.</p>".into();
     }
-    let mut html = String::from("<table><tr><th>Height</th><th>Hash</th><th>Mined</th><th>Transactions</th></tr>");
+    let mut html = String::from(
+        "<table><tr><th>Height</th><th>Hash</th><th>Mined</th><th>Transactions</th></tr>",
+    );
     for (height, block) in blocks.iter().enumerate().rev() {
         let mut txs = String::new();
         for tx in &block.txs {
             if tx.from == "coinbase" {
-                let _ = write!(txs, "<span class=badge>reward</span> {} gets {}<br>", who(node, &tx.to), tx.amount);
+                let _ = write!(
+                    txs,
+                    "<span class=badge>reward</span> {} gets {}<br>",
+                    who(node, &tx.to),
+                    tx.amount
+                );
             } else {
-                let fee = if tx.fee > 0 { format!(" <span class=muted>(fee {})</span>", tx.fee) } else { String::new() };
-                let _ = write!(txs, "{} &rarr; {}: {}{fee}<br>", who(node, &tx.from), who(node, &tx.to), tx.amount);
+                let fee = if tx.fee > 0 {
+                    format!(" <span class=muted>(fee {})</span>", tx.fee)
+                } else {
+                    String::new()
+                };
+                let _ = write!(
+                    txs,
+                    "{} &rarr; {}: {}{fee}<br>",
+                    who(node, &tx.from),
+                    who(node, &tx.to),
+                    tx.amount
+                );
             }
         }
         let _ = write!(
@@ -544,12 +666,17 @@ fn same_origin(req: &Request) -> bool {
 }
 
 pub fn read_body(reader: BufReader<TcpStream>, req: &Request) -> Result<String, String> {
-    let len: u64 = header(req, "content-length").and_then(|v| v.parse().ok()).unwrap_or(0);
+    let len: u64 = header(req, "content-length")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     if len > MAX_BODY {
         return Err("form too large".into());
     }
     let mut body = Vec::new();
-    reader.take(len).read_to_end(&mut body).map_err(|err| err.to_string())?;
+    reader
+        .take(len)
+        .read_to_end(&mut body)
+        .map_err(|err| err.to_string())?;
     String::from_utf8(body).map_err(|_| "form is not utf-8".into())
 }
 
@@ -614,4 +741,45 @@ fn encode(text: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_form_decodes_plus_and_percent() {
+        let form = parse_form("a=1&b=x+y%21&empty=");
+        assert_eq!(
+            form,
+            vec![
+                ("a".into(), "1".into()),
+                ("b".into(), "x y!".into()),
+                ("empty".into(), "".into()),
+            ]
+        );
+    }
+
+    #[test]
+    fn encode_round_trips_through_decode() {
+        let original = "hello world! & %";
+        assert_eq!(decode(&encode(original)), original);
+    }
+
+    #[test]
+    fn field_trims_and_rejects_missing() {
+        let form = vec![("name".into(), "  maya  ".into())];
+        assert_eq!(field(&form, "name").unwrap(), "maya");
+        assert!(field(&form, "password").unwrap_err().contains("missing"));
+    }
+
+    #[test]
+    fn short_key_is_shown_in_full() {
+        assert_eq!(short("abc"), "<code>abc</code>");
+        let long = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let html = short(long);
+        assert!(html.contains("0123456789"));
+        assert!(html.contains("abcdef"));
+        assert!(html.contains("title="));
+    }
 }

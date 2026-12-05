@@ -31,7 +31,10 @@ pub fn init(me: String, list: &str) {
 }
 
 pub fn list() -> &'static [String] {
-    PEERS.get().map(|peers| peers.list.as_slice()).unwrap_or(&[])
+    PEERS
+        .get()
+        .map(|peers| peers.list.as_slice())
+        .unwrap_or(&[])
 }
 
 /// Tell every peer we have a new block.

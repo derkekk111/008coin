@@ -16,6 +16,7 @@ use serde_json::Value;
 use crate::ledger::{block_hash, Block};
 use crate::node::Node;
 
+/// What changed after catching up with a peer.
 pub struct Synced {
     /// Blocks taken from the peer.
     pub added: usize,
@@ -23,13 +24,19 @@ pub struct Synced {
     pub dropped: usize,
 }
 
-pub fn sync(node: &mut Node, peer: &str) -> Result<Synced, String> {
-    let nothing = Synced { added: 0, dropped: 0 };
+/// Download blocks from `peer` and keep the chain with more work.
+pub fn sync(node: &mut Node, peer: &str) -> crate::Result<Synced> {
+    let nothing = Synced {
+        added: 0,
+        dropped: 0,
+    };
     let tip = get(peer, "/api/tip")?;
     let Some(peer_height) = tip["height"].as_u64() else {
         return Ok(nothing);
     };
-    let peer_work = tip["work"].as_u64().ok_or("peer did not say how much work it has")?;
+    let peer_work = tip["work"]
+        .as_u64()
+        .ok_or_else(|| crate::Error::from("peer did not say how much work it has"))?;
     if peer_work <= node.ledger.work() {
         // On a tie we keep our chain: whoever we heard from first wins.
         return Ok(nothing);
@@ -62,7 +69,7 @@ pub fn sync(node: &mut Node, peer: &str) -> Result<Synced, String> {
     chain.extend(theirs);
     node.ledger
         .replace(chain)
-        .map_err(|err| format!("peer's chain was refused: {err}"))?;
+        .map_err(|err| crate::Error::from(format!("peer's chain was refused: {err}")))?;
     node.mempool.reconcile(node.ledger.state())?;
 
     // Rewards in the dropped blocks are gone; ordinary payments get another chance.
@@ -71,33 +78,43 @@ pub fn sync(node: &mut Node, peer: &str) -> Result<Synced, String> {
             let _ = node.mempool.add(tx.clone(), node.ledger.state());
         }
     }
-    Ok(Synced { added, dropped: our_len - fork })
+    Ok(Synced {
+        added,
+        dropped: our_len - fork,
+    })
 }
 
-fn peer_block(peer: &str, height: usize) -> Result<Block, String> {
+fn peer_block(peer: &str, height: usize) -> crate::Result<Block> {
     let reply = get(peer, &format!("/api/block/{height}"))?;
-    serde_json::from_value(reply["block"].clone()).map_err(|err| format!("peer sent a bad block {height}: {err}"))
+    serde_json::from_value(reply["block"].clone())
+        .map_err(|err| crate::Error::from(format!("peer sent a bad block {height}: {err}")))
 }
 
-fn peer_hash(peer: &str, height: usize) -> Result<String, String> {
+fn peer_hash(peer: &str, height: usize) -> crate::Result<String> {
     let reply = get(peer, &format!("/api/block/{height}"))?;
-    reply["hash"].as_str().map(String::from).ok_or_else(|| format!("peer sent no hash for block {height}"))
+    reply["hash"]
+        .as_str()
+        .map(String::from)
+        .ok_or_else(|| crate::Error::from(format!("peer sent no hash for block {height}")))
 }
 
-fn get(peer: &str, path: &str) -> Result<Value, String> {
+fn get(peer: &str, path: &str) -> crate::Result<Value> {
     request(peer, "GET", path, "")
 }
 
 /// Send JSON to a peer, e.g. a payment to `/api/tx`.
-pub fn post(peer: &str, path: &str, body: &str) -> Result<Value, String> {
+pub fn post(peer: &str, path: &str, body: &str) -> crate::Result<Value> {
     request(peer, "POST", path, body)
 }
 
 /// A tiny HTTP request. `peer` looks like `http://127.0.0.1:8080`.
-fn request(peer: &str, method: &str, path: &str, body: &str) -> Result<Value, String> {
-    let host = peer.strip_prefix("http://").ok_or("peer must start with http://")?;
+fn request(peer: &str, method: &str, path: &str, body: &str) -> crate::Result<Value> {
+    let host = peer
+        .strip_prefix("http://")
+        .ok_or_else(|| crate::Error::from("peer must start with http://"))?;
     let host = host.trim_end_matches('/');
-    let mut stream = TcpStream::connect(host).map_err(|err| format!("cannot reach {peer}: {err}"))?;
+    let mut stream = TcpStream::connect(host)
+        .map_err(|err| crate::Error::from(format!("cannot reach {peer}: {err}")))?;
     // Two nodes that sync from each other at the same moment would otherwise wait forever.
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     write!(
@@ -106,12 +123,21 @@ fn request(peer: &str, method: &str, path: &str, body: &str) -> Result<Value, St
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
-    .map_err(|err| err.to_string())?;
+    .map_err(|err| crate::Error::from(err.to_string()))?;
     let mut reply = String::new();
-    stream.read_to_string(&mut reply).map_err(|err| err.to_string())?;
-    let (head, body) = reply.split_once("\r\n\r\n").ok_or("peer sent a broken reply")?;
+    stream
+        .read_to_string(&mut reply)
+        .map_err(|err| crate::Error::from(err.to_string()))?;
+    let (head, body) = reply
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| crate::Error::from("peer sent a broken reply"))?;
     if !head.starts_with("HTTP/1.1 200") {
-        return Err(format!("peer said {}: {}", head.lines().next().unwrap_or(""), body.trim()));
+        return Err(crate::Error::from(format!(
+            "peer said {}: {}",
+            head.lines().next().unwrap_or(""),
+            body.trim()
+        )));
     }
-    serde_json::from_str(body).map_err(|err| format!("peer sent bad json: {err}"))
+    serde_json::from_str(body)
+        .map_err(|err| crate::Error::from(format!("peer sent bad json: {err}")))
 }
