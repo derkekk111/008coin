@@ -38,7 +38,7 @@ cargo run -- new bob
 cargo run -- mine alice             # mine a block; alice gets the reward
 cargo run -- balance alice          # 50
 cargo run -- send alice bob 10      # pay bob 10; it waits until the next block
-cargo run -- send alice bob 10 -- 2 # same, with a fee of 2 (see note below)
+cargo run -- send alice bob 10 2    # same, with a fee of 2 for the miner
 cargo run -- pending                # payments waiting to be mined
 cargo run -- mine alice
 cargo run -- balance bob            # 10 per confirmed payment
