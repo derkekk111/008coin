@@ -162,7 +162,3 @@ The library has integration tests in `tests/flow.rs` and a few doc tests. The we
 - No HTTPS, so passwords and cookies cross the network in plain text. Only run it on your own computer or a network you trust.
 - Anyone can call `/api/announce` and make a node fetch from any address.
 - A node keeps its lock while downloading from a peer. A 10-second timeout stops two nodes from waiting on each other forever.
-
-## AI use
-
-Parts of this project were written with help from Cursor (an AI coding assistant): scaffolding, networking, the website, sign-in, and this README. I reviewed and can explain the code, and the design choices (proof of work, fees, sync, custodial sign-in) are intentional for the StuCo project.
